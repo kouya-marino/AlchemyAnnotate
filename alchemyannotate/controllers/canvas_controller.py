@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import uuid
 from copy import deepcopy
 from enum import Enum, auto
 from typing import TYPE_CHECKING
@@ -13,6 +14,7 @@ from alchemyannotate.utils.geometry import (
     clamp_box_to_image,
     clamp_points_to_image,
     polygon_bounding_rect,
+    shift_inside,
 )
 
 if TYPE_CHECKING:
@@ -111,6 +113,18 @@ class CanvasController(QObject):
 
     def _color(self, box: BoundingBox) -> QColor:
         return IGNORE_COLOR if box.ignore else self._registry.get_color(box.class_name)
+
+    def forget_class(self, class_name: str) -> None:
+        """A class was deleted: no undo step or copy may bring it back."""
+        self.clear_history()
+        if self._clipboard and self._clipboard.get("class_name") == class_name:
+            self._clipboard = None
+        if self._active_class == class_name:
+            self.set_active_class("")
+
+    @property
+    def active_class(self) -> str:
+        return self._active_class
 
     def set_active_class(self, class_name: str) -> None:
         self._active_class = class_name
@@ -292,16 +306,19 @@ class CanvasController(QObject):
 
         box = BoundingBox.from_dict(self._clipboard)
         # Generate new id and offset position
-        import uuid
         box.id = uuid.uuid4().hex[:8]
         box.drop_source_mask()
-        offset = 15.0
-        box.xmin += offset
-        box.ymin += offset
-        box.xmax += offset
-        box.ymax += offset
+        # A little aside, and always on the photo, which can be smaller than the first one
+        dx = 15.0 if box.xmax + 15.0 <= ann.image_width else -15.0
+        dy = 15.0 if box.ymax + 15.0 <= ann.image_height else -15.0
+        dx += shift_inside(box.xmin + dx, box.xmax + dx, ann.image_width)
+        dy += shift_inside(box.ymin + dy, box.ymax + dy, ann.image_height)
+        box.xmin += dx
+        box.ymin += dy
+        box.xmax += dx
+        box.ymax += dy
         if box.points:
-            box.points = [[p[0] + offset, p[1] + offset] for p in box.points]
+            box.points = [[p[0] + dx, p[1] + dy] for p in box.points]
         clamp_box_to_image(box, ann.image_width, ann.image_height)
         if box.points:
             box.points = clamp_points_to_image(box.points, ann.image_width, ann.image_height)
@@ -364,6 +381,7 @@ class CanvasController(QObject):
                 color = self._registry.get_color(new_class)
                 self._canvas.update_box_color(box_id, color)
                 self._push_undo(_UndoCommand("modify", self._current_filename, old_dict, box.to_dict()))
+                self.box_modified.emit(box_id)
                 break
 
     def create_box(self, rect: QRectF, class_name: str, ignore: bool = False) -> None:
@@ -451,6 +469,10 @@ class CanvasController(QObject):
             self.create_polygon(points, "", ignore=True)
         else:
             self.polygon_class_prompt_needed.emit(points)
+
+    def select_box(self, box_id: str) -> None:
+        """Select an annotation, for the canvas, the list and every shortcut."""
+        self._on_box_selected(box_id)
 
     def _on_box_selected(self, box_id: str) -> None:
         self._selected_box_id = box_id

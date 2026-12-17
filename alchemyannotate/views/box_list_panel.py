@@ -12,6 +12,8 @@ from PySide6.QtWidgets import (
     QLabel,
 )
 
+from alchemyannotate.views.header import make_header
+
 
 class BoxListPanel(QWidget):
     """Panel listing bounding boxes for the current image."""
@@ -26,7 +28,7 @@ class BoxListPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
 
         self._header = QLabel("Boxes")
-        self._header.setStyleSheet("font-weight: bold; padding: 4px;")
+        make_header(self._header)
         layout.addWidget(self._header)
 
         self._list = QListWidget()
@@ -47,7 +49,9 @@ class BoxListPanel(QWidget):
         layout.addWidget(self._delete_btn)
 
         self._box_ids: list[str] = []
+        self._class_of: dict[str, str] = {}  # "" for ignore regions
         self._updating = False
+        self._show_current()
 
     def set_classes(self, class_names: list[str]) -> None:
         """Update the class combo box options."""
@@ -55,12 +59,14 @@ class BoxListPanel(QWidget):
         self._class_combo.clear()
         self._class_combo.addItems(class_names)
         self._updating = False
+        self._show_current()
 
     def set_boxes(self, boxes: list[dict]) -> None:
         """Populate box list. Each dict has: id, class_name, annotation_type, xmin, ymin, xmax, ymax, points, confidence, extra."""
         self._updating = True
         self._list.clear()
         self._box_ids.clear()
+        self._class_of = {b["id"]: "" if b.get("ignore") else b["class_name"] for b in boxes}
         for b in boxes:
             ann_type = b.get("annotation_type", "bbox")
             name = "Ignore region" if b.get("ignore") else b["class_name"]
@@ -80,11 +86,12 @@ class BoxListPanel(QWidget):
             self._box_ids.append(b["id"])
         self._header.setText(f"Annotations ({sum(not b.get('ignore') for b in boxes)})")
         self._updating = False
+        self._show_current()
 
     def select_box(self, box_id: str | None) -> None:
         self._updating = True
         if box_id is None:
-            self._list.clearSelection()
+            self._list.setCurrentItem(None)
         else:
             for i in range(self._list.count()):
                 item = self._list.item(i)
@@ -92,6 +99,18 @@ class BoxListPanel(QWidget):
                     self._list.setCurrentItem(item)
                     break
         self._updating = False
+        self._show_current()
+
+    def _show_current(self) -> None:
+        """Let the class box and the buttons follow the selected annotation."""
+        box_id = self._current_box_id()
+        updating, self._updating = self._updating, True
+        self._class_combo.setCurrentIndex(
+            self._class_combo.findText(self._class_of.get(box_id, "")) if box_id else -1
+        )
+        self._updating = updating
+        self._class_combo.setEnabled(box_id is not None)
+        self._delete_btn.setEnabled(box_id is not None)
 
     def _current_box_id(self) -> str | None:
         item = self._list.currentItem()

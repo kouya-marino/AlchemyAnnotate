@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from alchemyannotate.services.training_export import ExportOptions
+from alchemyannotate.utils.class_names import CLASS_NAME_RULE, is_valid_class_name
 from alchemyannotate.utils.constants import AnnotationFormat
 
 
@@ -42,7 +43,7 @@ class FormatSwitchDialog(QDialog):
 
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel(
-            f"Existing annotations are available in <b>{current_format.upper()}</b> format.\n"
+            f"Existing annotations are available in <b>{current_format.upper()}</b> format.<br>"
             f"Do you want to export them to <b>{new_format.upper()}</b>?"
         ))
 
@@ -86,14 +87,14 @@ class AnnotationDetectedDialog(QDialog):
         layout = QVBoxLayout(self)
         fmt_str = ", ".join(f.upper() for f in detected_formats)
         layout.addWidget(QLabel(
-            f"Existing annotations were found in: <b>{fmt_str}</b>\n\n"
+            f"Existing annotations were found in: <b>{fmt_str}</b><br><br>"
             "What would you like to do?"
         ))
 
         self._group = QButtonGroup(self)
         self._radio_load = QRadioButton("Load existing annotations")
         self._radio_load.setChecked(True)
-        self._radio_new = QRadioButton("Create new annotations (separate folder)")
+        self._radio_new = QRadioButton("Create new annotations (the existing ones are kept in a backup folder)")
         self._radio_cancel = QRadioButton("Cancel")
         self._group.addButton(self._radio_load)
         self._group.addButton(self._radio_new)
@@ -128,7 +129,7 @@ class ClassSelectDialog(QDialog):
         self.setMinimumWidth(350)
 
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Assign a class to this bounding box:"))
+        layout.addWidget(QLabel("Assign a class to this annotation:"))
 
         # Existing class dropdown
         self._combo = QComboBox()
@@ -172,12 +173,9 @@ class ClassSelectDialog(QDialog):
     def accept(self) -> None:
         new_text = self._new_input.text().strip()
         if new_text:
-            if not all(c.isalnum() or c in (' ', '-', '_') for c in new_text):
+            if not is_valid_class_name(new_text):
                 from PySide6.QtWidgets import QMessageBox
-                QMessageBox.warning(
-                    self, "Invalid Name",
-                    "Class name can only contain letters, numbers, spaces, hyphens, and underscores.",
-                )
+                QMessageBox.warning(self, "Invalid Name", CLASS_NAME_RULE)
                 return
             self.selected_class = new_text
             self.is_new_class = True
@@ -186,6 +184,72 @@ class ClassSelectDialog(QDialog):
             self.is_new_class = False
         else:
             return
+        super().accept()
+
+
+class ClassInUseChoice(Enum):
+    MOVE = "move"
+    DELETE = "delete"
+    CANCEL = "cancel"
+
+
+class ClassInUseDialog(QDialog):
+    """Asks what happens to the annotations of a class that is being deleted."""
+
+    def __init__(
+        self, name: str, annotations: int, photos: int, other_classes: list[str], parent=None
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Delete Class")
+        self.setMinimumWidth(400)
+        self.choice = ClassInUseChoice.CANCEL
+
+        layout = QVBoxLayout(self)
+        uses = "1 annotation uses" if annotations == 1 else f"{annotations} annotations use"
+        where = "1 photo" if photos == 1 else f"{photos} photos"
+        label = QLabel(
+            f"{uses} the class \u201c{name}\u201d, on {where}. What should happen to them?\n"
+            "This cannot be undone."
+        )
+        label.setWordWrap(True)
+        layout.addWidget(label)
+
+        row = QHBoxLayout()
+        self._radio_move = QRadioButton("Move them to another class:")
+        self._target = QComboBox()
+        self._target.addItems(other_classes)
+        row.addWidget(self._radio_move)
+        row.addWidget(self._target, stretch=1)
+        layout.addLayout(row)
+        self._radio_delete = QRadioButton("Delete these annotations")
+        layout.addWidget(self._radio_delete)
+        self._group = QButtonGroup(self)
+        self._group.addButton(self._radio_move)
+        self._group.addButton(self._radio_delete)
+
+        self._buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        self._delete_btn = self._buttons.addButton(
+            "Delete Class", QDialogButtonBox.ButtonRole.AcceptRole
+        )
+        self._buttons.accepted.connect(self.accept)
+        self._buttons.rejected.connect(self.reject)
+        layout.addWidget(self._buttons)
+
+        # Moving loses nothing, so it is the default. Without another class, nothing is chosen
+        self._radio_move.setEnabled(bool(other_classes))
+        self._target.setEnabled(bool(other_classes))
+        self._radio_move.setChecked(bool(other_classes))
+        self._delete_btn.setEnabled(bool(other_classes))
+        self._radio_delete.toggled.connect(lambda _: self._delete_btn.setEnabled(True))
+
+    @property
+    def target(self) -> str:
+        return self._target.currentText()
+
+    def accept(self) -> None:
+        self.choice = (
+            ClassInUseChoice.MOVE if self._radio_move.isChecked() else ClassInUseChoice.DELETE
+        )
         super().accept()
 
 
@@ -325,7 +389,7 @@ class TrainingExportDialog(QDialog):
         self._format.currentIndexChanged.connect(lambda _: self._update())
         self._copy.toggled.connect(lambda _: self._update())
         self._unfinished.toggled.connect(lambda _: self._on_photos_changed())
-        self._copy.setChecked(self._rotated_count > 0)
+        self._copy.setChecked(self._rotated_count > 0 or has_ignore_regions)
         self._update()
 
     @property

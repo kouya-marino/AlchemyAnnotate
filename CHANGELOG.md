@@ -4,6 +4,33 @@ All notable changes to AlchemyAnnotate will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- Deleting a class that is in use asks what to do with its annotations: move them to another class, delete them, or cancel
+- **Create new annotations** now starts empty when a folder has annotations, and keeps the existing ones in a backup folder such as `annotations_yolo_backup_1`. Before, they were loaded and changed
+- Damaged annotation and project files are reported, and a copy is kept with the ending `.damaged`
+
+### Changed
+- An annotation moved to the edge of the photo stops there and keeps its size
+- Pasting keeps the size too, and always lands on the photo
+- Exporting training data copies the photos by default if there are ignore regions, with those areas painted over
+- The class list highlights the class used for new annotations
+- The Class box under the annotation list shows the class of the selected annotation
+
+### Fixed
+- Deleting a class in YOLO format changed the meaning of the other labels, because the label files hold class numbers
+- An annotation selected in the list was not the one that Delete, Edit Class and Copy worked on
+- The Class box could not change an annotation to the class it already showed, and could change or delete one that was no longer selected
+- Edit Class in the right-click menu did nothing
+- Cancel still opened a folder that has annotations
+- Starting new annotations after a format switch carried the old ones over
+- A photo that can't be read left the previous photo open, so new annotations went to the wrong photo
+- A format switch or Export All that failed was not reported
+- A moved or resized annotation could stick out of the photo on screen but not in the file
+- Giving an ignore region a class left the photo marked as clean
+- New classes could get the color of an existing one after a class was deleted
+- Class names typed in the class panel were not checked
+- Text and checkboxes that could not be read in the dark theme, and a cut-off text in the format switch window
+
 ## [1.4.1] - 2026-12-17
 
 ### Changed

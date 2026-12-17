@@ -526,7 +526,17 @@ class MainWindow(QMainWindow):
             palette.setColor(QPalette.ColorRole.Link, highlight)
             palette.setColor(QPalette.ColorRole.Highlight, highlight)
             palette.setColor(QPalette.ColorRole.HighlightedText, QColor(0, 0, 0))
+            faint = QColor(130, 130, 130)
+            palette.setColor(QPalette.ColorRole.PlaceholderText, faint)
+            for role in (
+                QPalette.ColorRole.WindowText, QPalette.ColorRole.Text, QPalette.ColorRole.ButtonText
+            ):
+                palette.setColor(QPalette.ColorGroup.Disabled, role, faint)
             app.setPalette(palette)
+            # Their boxes have a dark outline, so an empty one needs a lighter inside to be seen
+            palette.setColor(QPalette.ColorRole.Base, QColor(105, 105, 105))
+            for name in ("QCheckBox", "QRadioButton"):
+                app.setPalette(palette, name)
         else:
             app.setPalette(app.style().standardPalette())
         self._toolbar.setStyleSheet(_TOOLBAR_STYLE)

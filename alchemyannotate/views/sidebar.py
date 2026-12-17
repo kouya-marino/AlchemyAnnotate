@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from alchemyannotate.models.annotation import ImageAnnotation
 from alchemyannotate.utils.constants import ReviewStatus
+from alchemyannotate.views.header import make_header
 
 
 def _dot_icon(color: str, size: int = 12, tick: bool = False) -> QIcon:
@@ -101,7 +102,7 @@ class ImageSidebar(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
 
         self._header = QLabel("Images")
-        self._header.setStyleSheet("font-weight: bold; padding: 4px;")
+        make_header(self._header)
         layout.addWidget(self._header)
 
         self._status_filter = QComboBox()

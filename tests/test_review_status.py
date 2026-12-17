@@ -206,8 +206,9 @@ def test_deleting_all_drafts_then_marking_clean(open_app, folder):
     assert _status(open_app(), "a.png") == ReviewStatus.CLEAN
 
 
-def test_not_loading_coco_does_not_drop_other_photos(open_app, folder, monkeypatch):
+def test_cancelled_open_leaves_the_coco_file_alone(open_app, folder, monkeypatch):
     _write_coco(folder)
+    before = _coco_path(folder).read_bytes()
     monkeypatch.setattr(
         module, "AnnotationDetectedDialog", _Dialog(AnnotationDetectedChoice.CANCEL)
     )
@@ -215,7 +216,8 @@ def test_not_loading_coco_does_not_drop_other_photos(open_app, folder, monkeypat
     _visit(app, "c.png")
     app._canvas_ctrl.create_box(QRectF(1, 1, 5, 5), "cat")
     app._on_save()
-    assert {i["file_name"] for i in _read_coco(folder)["images"]} == {"a.png", "b.png", "c.png"}
+    assert app._nav_ctrl.current_filename is None
+    assert _coco_path(folder).read_bytes() == before
 
 
 def test_format_round_trip_keeps_clean_marks_and_extras(open_app, folder):
@@ -281,16 +283,13 @@ def test_masks_the_app_cannot_edit_are_kept_until_the_box_changes(open_app, fold
     assert _read_coco(folder)["annotations"][0]["segmentation"] == RLE
 
 
-def test_second_folder_is_loaded_before_it_is_saved(open_app, folder, monkeypatch):
+def test_second_folder_is_loaded_before_it_is_saved(open_app, folder):
     app = open_app("coco")
     second = folder / "second"
     second.mkdir()
     _add_images(second, "a.png", "b.png", "c.png")
     _write_coco(second)
     (second / "alchemyannotate_project.json").write_text('{"annotation_format": "coco"}')
-    monkeypatch.setattr(
-        module, "AnnotationDetectedDialog", _Dialog(AnnotationDetectedChoice.CANCEL)
-    )
     app._open_folder(second)
     assert _status(app, "a.png") == ReviewStatus.HAS_BOXES
     _visit(app, "c.png")

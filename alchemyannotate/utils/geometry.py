@@ -16,6 +16,13 @@ def clamp_box_to_image(box: BoundingBox, img_w: int, img_h: int) -> None:
     box.ymax = max(0.0, min(box.ymax, float(img_h)))
 
 
+def shift_inside(low: float, high: float, limit: float) -> float:
+    """How far to move the span low..high so it lies within 0..limit."""
+    if high - low >= limit:
+        return -low
+    return max(0.0, -low) - max(0.0, high - limit)
+
+
 def normalize_coords(
     xmin: float, ymin: float, xmax: float, ymax: float, img_w: int, img_h: int
 ) -> tuple[float, float, float, float]:

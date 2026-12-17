@@ -96,6 +96,50 @@ class YoloIO:
         txt_path.write_text("\n".join(lines) + "\n" if lines else "", encoding="utf-8")
 
     @staticmethod
+    def remove_class(folder: Path, index: int, remaining: list[str]) -> None:
+        """Renumber every label file after the class at index was removed.
+
+        Works on the files themselves, so photos that were not opened, or are no longer in the
+        folder, are covered too, and no coordinate changes. Raises ValueError if a file still
+        uses the class. Nothing is changed if it fails.
+        """
+        before: dict[Path, str] = {}
+        after: dict[Path, str] = {}
+        for path in sorted(folder.glob("*.txt")):
+            if path.name == "classes.txt":
+                continue
+            text = path.read_text(encoding="utf-8")
+            lines = []
+            for line in text.splitlines():
+                number, _, rest = line.strip().partition(" ")
+                if number.isdigit() and rest:
+                    if int(number) == index:
+                        raise ValueError(f"{path.name} still uses this class")
+                    if int(number) > len(remaining):
+                        raise ValueError(f"{path.name} uses class number {number}, which has no name")
+                    if int(number) > index:
+                        line = f"{int(number) - 1} {rest}"
+                lines.append(line)
+            new = "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+            if new != text:
+                before[path], after[path] = text, new
+        classes = folder / "classes.txt"
+        if classes.exists():
+            before[classes] = classes.read_text(encoding="utf-8")
+        try:
+            for path, text in after.items():
+                path.write_text(text, encoding="utf-8")
+            if classes.exists():
+                YoloIO.write_classes_txt(remaining, folder)
+        except OSError:
+            for path, text in before.items():
+                try:
+                    path.write_text(text, encoding="utf-8")
+                except OSError:
+                    pass  # it could not be changed either
+            raise
+
+    @staticmethod
     def write_classes_txt(class_list: list[str], folder: Path) -> None:
         path = folder / "classes.txt"
         path.write_text("\n".join(class_list) + "\n" if class_list else "", encoding="utf-8")

@@ -1,0 +1,1005 @@
+"""Every documented feature, used the way a person would: what should happen, and does it?"""
+import json
+import re
+from pathlib import Path
+
+import pytest
+from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+from PySide6.QtGui import QDropEvent, QPixmap
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QTextBrowser
+
+from alchemyannotate.utils.constants import AnnotationFormat
+from alchemyannotate.views.dialogs import TrainingExportDialog
+
+from tests.gui import Gui, add_photos, is_close
+
+_app = QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def gui(monkeypatch, tmp_path):
+    add_photos(tmp_path, "a.png", "b.png", "c.png")
+    gui = Gui(monkeypatch, tmp_path)
+    yield gui
+    gui.close()
+
+
+@pytest.fixture(params=["yolo", "voc", "coco"])
+def fmt(request):
+    return request.param
+
+
+def _near(got, expected, tolerance=2):
+    """Same classes, and positions within the precision of a mouse on screen."""
+    assert [g[0] for g in got] == [e[0] for e in expected], (got, expected)
+    for g, e in zip(got, expected):
+        assert all(abs(a - b) <= tolerance for a, b in zip(g[1:], e[1:])), (got, expected)
+
+
+# -- Opening --
+
+def test_open_shows_the_first_photo_and_the_list(gui):
+    gui.open("yolo")
+    assert gui.photo == "a.png"
+    assert gui.window._index_label.text() == "1 / 3"
+    assert "3" in gui.window.sidebar._header.text()
+    assert gui.class_rows() == ["cat", "dog"]
+
+
+def test_every_listed_image_format_opens(gui):
+    names = ["p1.jpg", "p2.jpeg", "p3.png", "p4.bmp", "p5.tif", "p6.tiff", "p7.webp", "p8.JPG", "p9.PNG"]
+    add_photos(gui.folder, *names)
+    (gui.folder / "notes.txt").write_text("not a photo")
+    gui.open("yolo")
+    assert set(names) <= set(gui.app._image_loader.image_list)
+    assert "notes.txt" not in gui.app._image_loader.image_list
+    for name in names:
+        gui.go(name)
+        assert gui.photo == name
+        assert gui.canvas._pixmap_item.pixmap().width() == 400, name
+
+
+@pytest.mark.parametrize("what", ["folder", "file"])
+def test_drop_opens_a_folder(gui, what):
+    data = QMimeData()
+    data.setUrls([QUrl.fromLocalFile(str(gui.folder if what == "folder" else gui.folder / "b.png"))])
+    gui.window.dropEvent(QDropEvent(
+        QPointF(5, 5), Qt.DropAction.CopyAction, data, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+    assert gui.app._image_loader.folder == gui.folder
+
+
+def test_folder_without_photos_is_refused(gui, tmp_path_factory):
+    gui.open("yolo")
+    gui.picked_path = str(tmp_path_factory.mktemp("empty"))
+    gui.press("Ctrl+O")
+    assert gui.app._image_loader.folder == gui.folder
+    assert "No images" in gui.status_message()
+
+
+def test_cancelled_open_changes_nothing(gui):
+    gui.open("yolo")
+    gui.picked_path = ""
+    gui.press("Ctrl+O")
+    assert gui.photo == "a.png"
+
+
+def test_session_is_restored(gui, fmt):
+    gui.open(fmt)
+    gui.draw("bird", 50, 50, 120, 110)
+    gui.go("b.png")
+    gui.start().open()
+    assert gui.photo == "b.png"
+    assert gui.class_rows() == ["cat", "dog", "bird"]
+    assert gui.window._format_combo.currentData() == fmt
+    _near(gui.summary("a.png"), [("bird", 50, 50, 120, 110)])
+
+
+# -- Navigation --
+
+@pytest.mark.parametrize("forward, back", [("D", "A"), ("Right", "Left")])
+def test_next_and_previous_stop_at_the_ends(gui, forward, back):
+    gui.open("yolo")
+    seen = []
+    for keys in (back, forward, forward, forward, back):
+        gui.press(keys)
+        seen.append(gui.photo[0])
+    assert "".join(seen) == "abccb"
+
+
+def test_sidebar_click_opens_the_photo(gui):
+    gui.open("yolo")
+    photos = gui.window.sidebar._list
+    QTest.mouseClick(photos.viewport(), Qt.MouseButton.LeftButton, pos=photos.visualItemRect(photos.item(2)).center())
+    assert gui.photo == "c.png" and gui.window._index_label.text() == "3 / 3"
+
+
+def test_unreadable_photo_does_not_take_over_the_previous_one(gui):
+    """A box drawn while a broken file is selected must not land on another photo."""
+    (gui.folder / "b.png").write_bytes(b"this is not an image")
+    gui.open("yolo")
+    gui.draw("cat", 20, 20, 60, 60)
+    gui.press("D")
+    assert gui.photo == "b.png"
+    gui.draw("dog", 100, 100, 160, 160)
+    assert [b[0] for b in gui.summary("a.png")] == ["cat"]
+    assert "b.png" in gui.status_message()
+    gui.press("D")
+    assert gui.photo == "c.png"
+
+
+# -- Classes --
+
+def test_add_class_with_enter_and_button(gui):
+    gui.open("yolo", classes=())
+    panel = gui.window.class_panel
+    panel._name_input.setText("  cat ")
+    QTest.keyClick(panel._name_input, Qt.Key.Key_Return)
+    panel._name_input.setText("dog")
+    panel._add_btn.click()
+    panel._name_input.setText("cat")
+    panel._add_btn.click()
+    assert gui.class_rows() == ["cat", "dog"]
+    assert "already exists" in gui.status_message()
+    assert gui.project()["class_list"] == ["cat", "dog"]
+
+
+def test_class_names_with_odd_characters_are_refused(gui):
+    gui.open("yolo")
+    for name in ("a/b", "50%"):
+        gui.window.class_panel._name_input.setText(name)
+        gui.window.class_panel._add_btn.click()
+    gui.draw("a/b", 50, 50, 100, 100)
+    assert gui.class_rows() == ["cat", "dog"] and gui.boxes() == []
+    assert "letters" in gui.status_message() and "letters" in gui.messages[-1][1]
+
+
+def test_selected_class_is_preset_when_drawing(gui):
+    gui.open("yolo")
+    gui.select_class("dog")
+    gui.class_choice = None
+    gui.drag(50, 50, 100, 100)
+    assert gui.dialogs[-1]._combo.currentText() == "dog"
+    assert gui.boxes() == []
+
+
+def test_selected_class_stays_selected_after_drawing_and_moving_on(gui):
+    gui.open("yolo")
+    gui.select_class("dog")
+    gui.draw("dog", 50, 50, 100, 100)
+    gui.press("D")
+    current = gui.window.class_panel._list.currentItem()
+    assert current is not None and current.data(Qt.ItemDataRole.UserRole) == "dog"
+
+
+def test_class_colors_stay_different_after_deleting_one(gui):
+    gui.open("yolo", classes=("cat", "dog", "bird"))
+    gui.select_class("cat")
+    gui.window.class_panel._delete_btn.click()
+    gui.window.class_panel.class_added.emit("fish")
+    colors = [gui.app._class_registry.get_color(c).name() for c in gui.class_rows()]
+    assert len(set(colors)) == 3, colors
+
+
+def test_set_group(gui):
+    gui.open("coco")
+    gui.draw("cat", 50, 50, 100, 100)
+    gui.select_class("cat")
+    gui.item_choice = "animal"
+    gui.window.class_panel._group_btn.click()
+    gui.save()
+    assert {c["name"]: c.get("supercategory") for c in gui.coco()["categories"]}["cat"] == "animal"
+    assert "animal" in gui.window.class_panel._list.item(0).text()
+
+
+def test_deleting_an_unused_class_keeps_other_labels(gui, fmt):
+    """YOLO files hold class numbers, so removing a class must not change what they mean."""
+    gui.open(fmt, classes=("cat", "dog", "bird"))
+    gui.draw("dog", 50, 50, 100, 100)
+    gui.go("b.png")
+    gui.draw("bird", 60, 60, 110, 110)
+    gui.save()
+    gui.start().open()
+    gui.select_class("cat")
+    gui.window.class_panel._delete_btn.click()
+    gui.go("b.png")
+    gui.draw("bird", 200, 200, 250, 250)
+    gui.save()
+    gui.start().open()
+    assert [b[0] for b in gui.summary("a.png")] == ["dog"]
+    assert [b[0] for b in gui.summary("b.png")] == ["bird", "bird"]
+
+
+def _class_used_on_two_photos(gui, fmt):
+    gui.open(fmt, classes=("cat", "dog", "bird"))
+    gui.draw("cat", 50, 50, 100, 100)
+    gui.draw("dog", 150, 50, 200, 100)
+    gui.go("b.png")
+    gui.draw("cat", 50, 50, 100, 100)
+    gui.go("c.png")
+    gui.draw("bird", 60, 60, 110, 110)
+    gui.save()
+    return gui.start().open()
+
+
+def _names(gui):
+    return [[b[0] for b in gui.summary(n)] for n in ("a.png", "b.png", "c.png")]
+
+
+@pytest.mark.parametrize("choice, expected, classes", [
+    ("cancel", [["cat", "dog"], ["cat"], ["bird"]], ["cat", "dog", "bird"]),
+    ("delete", [["dog"], [], ["bird"]], ["dog", "bird"]),
+    ("bird", [["bird", "dog"], ["bird"], ["bird"]], ["dog", "bird"]),
+])
+def test_deleting_a_class_in_use_asks(gui, fmt, choice, expected, classes):
+    _class_used_on_two_photos(gui, fmt).on_class_in_use = choice
+    gui.delete_class("cat")
+    text = gui.dialogs[-1].findChildren(QLabel)[0].text()
+    assert "2 annotations" in text and "2 photos" in text
+    gui.check_in_sync()
+    for _ in range(2):
+        assert _names(gui) == expected
+        assert gui.class_rows() == classes
+        gui.save()
+        gui.start().open()
+    if choice == "delete":
+        assert gui.status("b.png") == "todo"
+
+
+def test_undo_cannot_bring_back_a_deleted_class(gui):
+    gui.open("yolo")
+    gui.draw("cat", 50, 50, 100, 100)
+    gui.press("Ctrl+C")
+    gui.on_class_in_use = "delete"
+    gui.delete_class("cat")
+    gui.press("Ctrl+Z")
+    gui.press("Ctrl+V")
+    assert gui.boxes() == [] and gui.class_rows() == ["dog"]
+
+
+def test_class_stays_if_a_label_file_without_a_photo_uses_it(gui):
+    gui.open("yolo")
+    gui.draw("dog", 50, 50, 100, 100)
+    gui.save()
+    labels = gui.folder / "annotations_yolo"
+    (labels / "gone.txt").write_text("0 0.5 0.5 0.1 0.1\n")
+    before = (labels / "a.txt").read_text()
+    gui.delete_class("cat")
+    assert "gone.txt" in gui.messages[-1][1]
+    assert gui.class_rows() == ["cat", "dog"]
+    assert (labels / "a.txt").read_text() == before
+
+
+def test_failed_renumbering_changes_nothing(gui, monkeypatch):
+    _class_used_on_two_photos(gui, "yolo")
+    gui.on_class_in_use = "dog"
+    gui.delete_class("cat")  # now dog = 0, bird = 1
+    labels = gui.folder / "annotations_yolo"
+    gui.go("a.png")
+    gui.draw("bird", 200, 200, 250, 250)
+    gui.save()
+    before = {p.name: p.read_text() for p in labels.iterdir()}
+    real = Path.write_text
+
+    def fail_on_c(path, *args, **kwargs):
+        if path.name == "c.txt":
+            raise OSError("disk full")
+        return real(path, *args, **kwargs)
+
+    gui.on_class_in_use = "bird"
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_text", fail_on_c)
+        gui.delete_class("dog")
+    assert "disk full" in gui.messages[-1][1]
+    assert gui.class_rows() == ["dog", "bird"]
+    gui.start().open()
+    assert _names(gui) == [["bird", "bird", "bird"], ["bird"], ["bird"]]
+    assert (labels / "c.txt").read_text() == before["c.txt"]
+
+
+# -- Drawing --
+
+def test_draw_box(gui):
+    gui.open("yolo")
+    gui.draw("cat", 50, 40, 150, 120)
+    _near(gui.summary(), [("cat", 50, 40, 150, 120)])
+    assert gui.list_rows()[0].startswith("cat: (")
+    assert gui.status() == "has_boxes"
+    gui.check_in_sync()
+
+
+def test_draw_box_from_any_corner_and_past_the_edge(gui):
+    gui.open("yolo")
+    gui.draw("cat", 150, 120, 50, 40)
+    gui.draw("dog", 300, 200, 500, 400)
+    _near(gui.summary(), [("cat", 50, 40, 150, 120), ("dog", 300, 200, 400, 300)])
+    gui.check_in_sync()
+
+
+def test_cancelled_class_and_tiny_drag_add_nothing(gui):
+    gui.open("yolo")
+    gui.draw(None, 50, 40, 150, 120)
+    gui.class_choice = "cat"
+    gui.drag(50, 50, 51, 51)
+    assert gui.boxes() == [] and gui.status() == "todo"
+    assert gui.canvas._draw_rect_item is None
+
+
+def test_new_class_from_the_draw_dialog(gui):
+    gui.open("yolo")
+    gui.draw("red fox", 50, 40, 150, 120)
+    assert gui.class_rows() == ["cat", "dog", "red fox"]
+
+
+def test_draw_polygon(gui):
+    gui.open("yolo")
+    gui.press("P")
+    gui.polygon("cat", (50, 50), (150, 60), (100, 150))
+    (box,) = gui.boxes()
+    assert box.annotation_type == "polygon" and len(box.points) == 3
+    _near(gui.summary(), [("cat", 50, 50, 150, 150)])
+    assert "polygon (3 pts)" in gui.list_rows()[0]
+    gui.check_in_sync()
+
+
+@pytest.mark.parametrize("how", ["escape", "right click", "two points"])
+def test_cancel_polygon(gui, how):
+    gui.open("yolo")
+    gui.press("P")
+    gui.click(50, 50)
+    gui.click(150, 60)
+    if how == "escape":
+        QTest.keyClick(gui.canvas, Qt.Key.Key_Escape)
+    elif how == "right click":
+        gui.click(200, 200, Qt.MouseButton.RightButton)
+    else:
+        gui.double_click(150, 60)
+    assert gui.boxes() == [] and not gui.canvas._drawing_polygon
+    assert gui.canvas._polygon_preview_items == []
+
+
+def test_drawing_tools_exclude_each_other(gui):
+    gui.open("yolo")
+    gui.press("P")
+    assert gui.window._polygon_action.isChecked() and not gui.window._draw_action.isChecked()
+    gui.press("B")
+    assert gui.window._draw_action.isChecked() and not gui.window._polygon_action.isChecked()
+    gui.press("B")
+    gui.drag(50, 50, 120, 120)
+    assert gui.boxes() == []
+
+
+# -- Selecting, moving, resizing --
+
+@pytest.fixture
+def two_boxes(gui):
+    gui.open("yolo")
+    gui.draw("cat", 50, 50, 120, 110)
+    gui.draw("dog", 200, 150, 300, 230)
+    return gui
+
+
+def test_click_selects_and_delete_removes(two_boxes):
+    two_boxes.click(80, 80)
+    assert two_boxes.window.box_list_panel._list.currentRow() == 0
+    two_boxes.press("Delete")
+    assert [b[0] for b in two_boxes.summary()] == ["dog"]
+    two_boxes.check_in_sync()
+
+
+def test_delete_key_removes_the_annotation_selected_in_the_list(two_boxes):
+    two_boxes.click(250, 190)
+    two_boxes.select_row(0)
+    two_boxes.press("Delete")
+    assert [b[0] for b in two_boxes.summary()] == ["dog"]
+
+
+def test_delete_button_under_the_list(two_boxes):
+    two_boxes.select_row(1)
+    two_boxes.window.box_list_panel._delete_btn.click()
+    assert [b[0] for b in two_boxes.summary()] == ["cat"]
+
+
+def test_nothing_is_deleted_without_a_selection(two_boxes):
+    two_boxes.press("B")
+    two_boxes.click(10, 290)
+    two_boxes.press("Delete")
+    two_boxes.window.box_list_panel._delete_btn.click()
+    assert len(two_boxes.boxes()) == 2
+
+
+def test_move_box(two_boxes):
+    two_boxes.click(80, 80)
+    two_boxes.drag(80, 80, 110, 100)
+    _near(two_boxes.summary()[:1], [("cat", 80, 70, 150, 130)])
+    two_boxes.check_in_sync()
+    assert two_boxes.window.box_list_panel._list.currentRow() == 0
+
+
+def test_move_past_the_edge_keeps_screen_and_file_the_same(two_boxes):
+    two_boxes.click(80, 80)
+    two_boxes.drag(80, 80, 5, 5)
+    _near(two_boxes.summary()[:1], [("cat", 0, 0, 70, 60)])
+    two_boxes.check_in_sync()
+    two_boxes.drag(30, 30, 399, 299)
+    _near(two_boxes.summary()[:1], [("cat", 330, 240, 400, 300)])
+    two_boxes.check_in_sync()
+
+
+def test_resize_past_the_edge_stops_there(two_boxes):
+    two_boxes.click(250, 190)
+    two_boxes.drag(300, 230, 450, 340)
+    _near(two_boxes.summary()[1:], [("dog", 200, 150, 400, 300)])
+    two_boxes.check_in_sync()
+
+
+def test_paste_near_the_edge_keeps_the_size(gui):
+    gui.open("yolo")
+    gui.draw("cat", 330, 240, 395, 295)
+    gui.press("Ctrl+C")
+    gui.press("Ctrl+V")
+    first, second = gui.boxes()
+    assert second.width == pytest.approx(first.width) and second.height == pytest.approx(first.height)
+    assert (second.xmin, second.ymin) != (first.xmin, first.ymin)
+    gui.check_in_sync()
+
+
+@pytest.mark.parametrize("handle, start, expected", [
+    ("tl", (50, 50), (60, 65, 120, 110)), ("tr", (120, 50), (50, 65, 130, 110)),
+    ("bl", (50, 110), (60, 50, 120, 125)), ("br", (120, 110), (50, 50, 130, 125)),
+    ("t", (85, 50), (50, 65, 120, 110)), ("b", (85, 110), (50, 50, 120, 125)),
+    ("l", (50, 80), (60, 50, 120, 110)), ("r", (120, 80), (50, 50, 130, 110)),
+])
+def test_resize_with_every_handle(two_boxes, handle, start, expected):
+    two_boxes.click(80, 80)
+    two_boxes.drag(*start, start[0] + 10, start[1] + 15)
+    _near(two_boxes.summary()[:1], [("cat", *expected)], 3)
+    two_boxes.check_in_sync()
+
+
+def test_move_polygon_and_its_points(gui):
+    gui.open("yolo")
+    gui.press("P")
+    gui.polygon("cat", (50, 50), (150, 60), (100, 150))
+    gui.drag(150, 60, 180, 40)
+    _near(gui.summary(), [("cat", 50, 40, 180, 150)])
+    gui.drag(105, 80, 125, 90)
+    _near(gui.summary(), [("cat", 70, 50, 200, 160)], 3)
+    gui.check_in_sync()
+
+
+# -- Changing the class --
+
+def test_edit_class_with_e(two_boxes):
+    two_boxes.click(80, 80)
+    two_boxes.item_choice = "dog"
+    two_boxes.press("E")
+    assert [b[0] for b in two_boxes.summary()] == ["dog", "dog"]
+
+
+def test_edit_class_of_the_annotation_selected_in_the_list(two_boxes):
+    two_boxes.click(250, 190)
+    two_boxes.select_row(0)
+    two_boxes.item_choice = "dog"
+    two_boxes.press("E")
+    assert [b[0] for b in two_boxes.summary()] == ["dog", "dog"]
+
+
+def test_class_box_under_the_list_follows_the_selection(two_boxes):
+    combo = two_boxes.window.box_list_panel._class_combo
+    two_boxes.click(250, 190)
+    assert combo.currentText() == "dog"
+    two_boxes.click(80, 80)
+    assert combo.currentText() == "cat"
+
+
+def test_change_class_with_the_class_box(two_boxes):
+    two_boxes.click(250, 190)
+    two_boxes.window.box_list_panel._class_combo.setCurrentText("cat")
+    assert [b[0] for b in two_boxes.summary()] == ["cat", "cat"]
+    two_boxes.check_in_sync()
+
+
+# -- Right-click menu --
+
+def test_context_menu(two_boxes):
+    two_boxes.item_choice = "dog"
+    two_boxes.right_click_menu(80, 80, "Edit Class")
+    assert [b[0] for b in two_boxes.summary()] == ["dog", "dog"]
+    two_boxes.right_click_menu(80, 80, "Copy Annotation")
+    two_boxes.press("Ctrl+V")
+    _near(two_boxes.summary()[2:], [("dog", 65, 65, 135, 125)])
+    two_boxes.right_click_menu(250, 190, "Delete")
+    assert len(two_boxes.boxes()) == 2
+    two_boxes.check_in_sync()
+
+
+# -- Copy and paste --
+
+def test_copy_and_paste_on_this_and_another_photo(two_boxes):
+    two_boxes.click(80, 80)
+    two_boxes.press("Ctrl+C")
+    two_boxes.press("Ctrl+V")
+    two_boxes.press("D")
+    two_boxes.press("Ctrl+V")
+    _near(two_boxes.summary("a.png")[2:], [("cat", 65, 65, 135, 125)])
+    _near(two_boxes.summary("b.png"), [("cat", 65, 65, 135, 125)])
+    two_boxes.check_in_sync()
+
+
+def test_copy_the_annotation_selected_in_the_list(two_boxes):
+    two_boxes.click(250, 190)
+    two_boxes.select_row(0)
+    two_boxes.press("Ctrl+C")
+    two_boxes.press("Ctrl+V")
+    assert two_boxes.summary()[-1][0] == "cat"
+
+
+def test_paste_outside_a_smaller_photo_makes_no_empty_box(two_boxes):
+    add_photos(two_boxes.folder, "small.png", size=(100, 80))
+    two_boxes.open()
+    two_boxes.go("a.png")
+    two_boxes.click(250, 190)
+    two_boxes.press("Ctrl+C")
+    two_boxes.go("small.png")
+    two_boxes.press("Ctrl+V")
+    assert all(b.width > 0 and b.height > 0 for b in two_boxes.boxes())
+
+
+# -- Undo and redo --
+
+def test_undo_and_redo_every_kind_of_change(two_boxes):
+    states = [two_boxes.summary()]
+    two_boxes.click(80, 80)
+    two_boxes.drag(80, 80, 110, 100)
+    states.append(two_boxes.summary())
+    two_boxes.item_choice = "dog"
+    two_boxes.press("E")
+    states.append(two_boxes.summary())
+    two_boxes.press("Ctrl+C")
+    two_boxes.press("Ctrl+V")
+    states.append(two_boxes.summary())
+    two_boxes.press("Delete")
+    states.append(two_boxes.summary())
+    for expected in reversed(states[:-1]):
+        two_boxes.press("Ctrl+Z")
+        assert two_boxes.summary() == expected
+        two_boxes.check_in_sync()
+    for expected in states[1:]:
+        two_boxes.press("Ctrl+Shift+Z")
+        assert two_boxes.summary() == expected
+        two_boxes.check_in_sync()
+
+
+# -- Review status --
+
+def test_clean_draft_and_ignore_buttons(gui):
+    gui.open("coco")
+    gui.press("C")
+    assert gui.status() == "clean" and gui.window._clean_action.isChecked()
+    gui.press("C")
+    assert gui.status() == "todo" and not gui.window._clean_action.isChecked()
+    gui.press("C")
+    gui.press("I")
+    gui.drag(50, 50, 120, 120)
+    assert gui.boxes()[0].ignore and gui.status() == "clean"
+    assert gui.list_rows()[0].startswith("Ignore region")
+    gui.press("I")
+    gui.draw("cat", 200, 100, 260, 160)
+    assert gui.status() == "has_boxes" and not gui.window._clean_action.isChecked()
+    assert not gui.window._approve_action.isEnabled()
+
+
+@pytest.mark.parametrize("how", ["class box", "E"])
+def test_giving_an_ignore_region_a_class_updates_the_status(gui, how):
+    gui.open("coco")
+    gui.press("C")
+    gui.press("I")
+    gui.drag(50, 50, 120, 120)
+    if how == "E":
+        gui.item_choice = "dog"
+        gui.press("E")
+    else:
+        gui.window.box_list_panel._class_combo.setCurrentText("dog")
+    assert gui.status() == "has_boxes"
+    assert not gui.window._clean_action.isChecked()
+    assert "a.png" not in gui.project()["review_status"] or gui.project()["review_status"]["a.png"] != "clean"
+
+
+# -- Saving --
+
+def test_autosave_writes_the_file(gui, fmt):
+    gui.open(fmt)
+    gui.draw("dog", 100, 60, 200, 120)
+    folder = gui.folder / f"annotations_{fmt}"
+    path = folder / {"yolo": "a.txt", "voc": "a.xml", "coco": "annotations.json"}[fmt]
+    for _ in range(30):
+        if path.exists():
+            break
+        QTest.qWait(50)
+    text = path.read_text()
+    if fmt == "yolo":
+        number, *values = text.split()
+        assert number == "1" and (folder / "classes.txt").read_text().split() == ["cat", "dog"]
+        assert [float(v) for v in values] == pytest.approx([0.375, 0.3, 0.25, 0.2], abs=0.01)
+    elif fmt == "voc":
+        assert "<name>dog</name>" in text and "<width>400</width>" in text
+    else:
+        (found,) = json.loads(text)["annotations"]
+        assert found["bbox"] == pytest.approx([100, 60, 100, 60], abs=2)
+
+
+def test_everything_survives_a_restart(gui, fmt):
+    gui.open(fmt)
+    gui.draw("cat", 50, 40, 150, 120)
+    gui.go("b.png")
+    gui.press("P")
+    gui.polygon("dog", (50, 50), (150, 60), (100, 150))
+    gui.go("c.png")
+    gui.press("C")
+    gui.start().open()
+    _near(gui.summary("a.png"), [("cat", 50, 40, 150, 120)])
+    _near(gui.summary("b.png"), [("dog", 50, 50, 150, 150)])
+    assert [gui.status(n) for n in ("a.png", "b.png", "c.png")] == ["has_boxes", "has_boxes", "clean"]
+
+
+def test_export_all_reports_a_failed_write(gui, monkeypatch):
+    gui.open("yolo")
+    gui.draw("cat", 50, 40, 150, 120)
+    gui.save()
+
+    def refuse(*_args, **_kwargs):
+        raise PermissionError("read-only folder")
+
+    monkeypatch.setattr(gui.app._io_router, "save_all", refuse)
+    gui.menu("Export All...")
+    assert "read-only" in gui.status_message() + str(gui.messages)
+
+
+# -- Formats --
+
+@pytest.mark.parametrize("fmt, new", [
+    ("yolo", "voc"), ("yolo", "coco"), ("voc", "yolo"), ("voc", "coco"), ("coco", "yolo"), ("coco", "voc"),
+])
+def test_switch_format_converts_everything(gui, fmt, new):
+    gui.open(fmt)
+    gui.draw("cat", 50, 40, 150, 120)
+    gui.go("b.png")
+    gui.draw("dog", 100, 60, 200, 120)
+    gui.window._format_combo.setCurrentIndex(gui.window._format_combo.findData(new))
+    gui.start().open()
+    assert gui.window._format_combo.currentData() == new
+    _near(gui.summary("a.png"), [("cat", 50, 40, 150, 120)])
+    _near(gui.summary("b.png"), [("dog", 100, 60, 200, 120)])
+
+
+def test_cancelled_format_switch_changes_nothing(gui):
+    gui.open("yolo")
+    gui.draw("cat", 50, 40, 150, 120)
+    gui.on_switch = "cancel"
+    gui.window._format_combo.setCurrentIndex(gui.window._format_combo.findData("coco"))
+    assert gui.window._format_combo.currentData() == "yolo"
+    assert not (gui.folder / "annotations_coco").exists()
+
+
+def test_start_new_after_a_format_switch_begins_empty(gui):
+    """"Start new annotations (keep existing)": nothing is carried over, nothing is lost."""
+    gui.open("yolo")
+    gui.draw("cat", 50, 40, 150, 120)
+    gui.go("b.png")
+    gui.on_switch = "new"
+    gui.window._format_combo.setCurrentIndex(gui.window._format_combo.findData("coco"))
+    assert gui.summary("a.png") == []
+    gui.draw("dog", 100, 60, 200, 120)
+    gui.save()
+    assert len(gui.coco()["annotations"]) == 1
+    assert (gui.folder / "annotations_yolo" / "a.txt").read_text().startswith("0 ")
+
+
+def test_start_new_keeps_older_annotations_of_that_format(gui):
+    gui.open("coco")
+    gui.draw("cat", 50, 40, 150, 120)
+    combo = gui.window._format_combo
+    combo.setCurrentIndex(combo.findData("yolo"))
+    gui.on_switch = "new"
+    combo.setCurrentIndex(combo.findData("coco"))
+    assert gui.boxes() == []
+    kept = json.loads((gui.folder / "annotations_coco_backup_1" / "annotations.json").read_text())
+    assert len(kept["annotations"]) == 1
+
+
+def test_failed_format_switch_is_reported_and_stays_in_the_old_format(gui, monkeypatch):
+    gui.open("yolo")
+    gui.draw("cat", 50, 40, 150, 120)
+    gui.save()
+
+    def refuse(*_args, **_kwargs):
+        raise PermissionError("read-only folder")
+
+    monkeypatch.setattr(gui.app._io_router, "save_all", refuse)
+    gui.window._format_combo.setCurrentIndex(gui.window._format_combo.findData("coco"))
+    assert "read-only" in gui.status_message() + str(gui.messages)
+    assert gui.window._format_combo.currentData() == "yolo"
+    assert gui.app._io_router.format.value == "yolo"
+
+
+def test_polygons_warn_before_voc(gui):
+    gui.open("yolo")
+    gui.press("P")
+    gui.polygon("cat", (50, 50), (150, 60), (100, 150))
+    gui.answer_box = gui.answer_box.No
+    gui.window._format_combo.setCurrentIndex(gui.window._format_combo.findData("voc"))
+    assert gui.messages[-1][0] == "Polygon Data Loss"
+    assert gui.window._format_combo.currentData() == "yolo"
+
+
+# -- Existing annotations --
+
+def _with_existing(gui):
+    gui.open("yolo")
+    gui.draw("cat", 50, 40, 150, 120)
+    gui.save()
+    return gui.start()
+
+
+def test_create_new_does_not_load_or_change_the_existing_ones(gui):
+    _with_existing(gui).on_detected = "new"
+    before = (gui.folder / "annotations_yolo" / "a.txt").read_text()
+    gui.open()
+    assert gui.boxes() == []
+    assert "annotations_yolo_backup_1" in gui.status_message()
+    gui.draw("dog", 200, 100, 260, 160)
+    gui.save()
+    assert (gui.folder / "annotations_yolo_backup_1" / "a.txt").read_text() == before
+    assert (gui.folder / "annotations_yolo" / "a.txt").read_text().startswith("1 ")
+
+    gui.start().open()  # and once more: the first backup stays
+    assert (gui.folder / "annotations_yolo_backup_1" / "a.txt").read_text() == before
+    assert (gui.folder / "annotations_yolo_backup_2" / "a.txt").exists()
+    assert gui.class_rows() == ["cat", "dog"]
+
+
+def test_create_new_also_puts_the_clean_marks_aside(gui):
+    gui.open("yolo")
+    gui.draw("cat", 50, 40, 150, 120)
+    gui.go("b.png")
+    gui.press("C")
+    gui.start().on_detected = "new"
+    gui.open()
+    assert {gui.status(n) for n in ("a.png", "b.png", "c.png")} == {"todo"}
+    kept = json.loads((gui.folder / "alchemyannotate_project_backup_1.json").read_text())
+    assert kept["review_status"] == {"b.png": "clean"}
+
+
+def test_cancel_does_not_open_the_folder(gui):
+    _with_existing(gui).on_detected = "cancel"
+    gui.open()
+    assert gui.photo is None
+
+
+def test_cancel_stays_in_the_folder_that_is_open(gui, tmp_path_factory):
+    _with_existing(gui)
+    first, other = gui.folder, tmp_path_factory.mktemp("other")
+    add_photos(other, "z.png")
+    gui.folder = other
+    gui.open("yolo")
+    gui.on_detected, gui.folder = "cancel", first
+    gui.open()
+    assert gui.photo == "z.png" and gui.app._image_loader.folder == other
+
+
+# -- View --
+
+def test_labels_on_the_photo(gui):
+    gui.open("yolo")
+    gui.draw("cat", 50, 40, 150, 120)
+    gui.press("L")
+    assert [t.text() for t in gui.canvas._label_items.values()] == ["cat"]
+    gui.press("D")
+    assert gui.canvas._label_items == {}
+    gui.press("A")
+    assert len(gui.canvas._label_items) == 1
+    gui.press("L")
+    assert gui.canvas._label_items == {}
+
+
+def test_statistics(gui):
+    gui.open("coco")
+    gui.draw("cat", 50, 40, 150, 120)
+    gui.draw("cat", 200, 40, 250, 120)
+    gui.press("D")
+    gui.press("C")
+    gui.menu("Annotation Statistics...")
+    title, text = gui.messages[-1]
+    plain = re.sub("<[^>]+>|&nbsp;", "", text.replace("<br>", "\n"))
+    assert "Images: 2 finished / 3 total" in plain
+    assert "Checked and clean: 1" in plain and "To do: 1" in plain
+    assert "Annotations: 2 (2 boxes, 0 polygons)" in plain and "cat: 2" in plain
+
+
+def test_statistics_count_photos_that_were_not_opened(gui):
+    """Counts must be right after a restart too, whatever was chosen at the start."""
+    _with_existing(gui).open()
+    gui.menu("Annotation Statistics...")
+    assert "Annotations:</b> 1" in gui.messages[-1][1]
+
+
+# -- Shortcuts and help --
+
+def _help_text(gui, monkeypatch):
+    shown = []
+    monkeypatch.setattr(QDialog, "exec", lambda d: shown.append(d.findChild(QTextBrowser).toPlainText()))
+    gui.press("F1")
+    return shown[0]
+
+
+SHORTCUTS = [
+    "Ctrl+O", "Ctrl+S", "Ctrl+Q", "Ctrl+I", "Delete", "B", "P", "I", "C", "V", "E", "L", "O", "A", "D", "Left",
+    "Right", "Ctrl+0", "Ctrl++", "Ctrl+-", "Ctrl+Z", "Ctrl+Shift+Z", "Ctrl+C", "Ctrl+V", "F1",
+]
+
+
+@pytest.mark.parametrize("keys", SHORTCUTS)
+def test_shortcut_belongs_to_exactly_one_action(gui, keys):
+    assert len(gui.actions_for(keys)) == 1
+
+
+def test_help_and_readme_list_every_shortcut(gui, monkeypatch):
+    help_text = _help_text(gui, monkeypatch)
+    readme = (Path(__file__).parent.parent / "README.md").read_text()
+    table = readme.split("### Keyboard Shortcuts")[1].split("---\n\n## Project File")[0]
+    for text, name in ((help_text, "help"), (table, "README")):
+        words = set(re.findall(r"Ctrl\+Shift\+Z|Ctrl\+[+\-0A-Z]|F1|\w+", text))
+        missing = [k for k in SHORTCUTS if k not in words]
+        assert not missing, f"{name} does not list {missing}"
+
+
+def test_shortcuts_do_not_act_before_a_folder_is_open(gui):
+    for keys in SHORTCUTS:
+        if keys not in ("Ctrl+O", "Ctrl+Q", "F1", "V"):  # V is off without a draft
+            gui.press(keys)
+    gui.menu("Export All...")
+    gui.menu("Export Training Data...")
+    gui.menu("Annotation Statistics...")
+    assert gui.photo is None
+
+
+# -- What is on screen --
+
+def test_colors_on_screen(gui):
+    gui.open("coco")
+    gui.draw("cat", 50, 50, 150, 150)
+    gui.draw("dog", 200, 50, 300, 150)
+    cat, dog = (gui.app._class_registry.get_color(n) for n in ("cat", "dog"))
+    boxes = gui.summary()
+    assert is_close(gui.color_at(boxes[0][1], 100), cat)
+    assert not is_close(gui.color_at(250, 100), "#ffffff", 10)  # the selected box is tinted
+    assert is_close(gui.color_at(100, 100), "#ffffff", 5)
+    gui.item_choice = "cat"
+    gui.press("E")
+    gui.click(100, 100)
+    assert is_close(gui.color_at(boxes[1][1], 100), cat) and not is_close(cat, dog)
+
+
+def test_overview_shows_the_photo_and_the_zoomed_part(gui):
+    from PySide6.QtGui import QColor, QPainter
+    picture = QPixmap(400, 300)
+    picture.fill(QColor("white"))
+    painter = QPainter(picture)
+    painter.fillRect(0, 0, 200, 300, QColor("#d02020"))
+    painter.end()
+    picture.save(str(gui.folder / "a.png"))
+    gui.open("yolo")
+    for _ in range(6):
+        gui.press("Ctrl++")
+    overview = gui.canvas._overview
+    assert overview.isVisible()
+    image = overview.grab().toImage()
+    left, right = (image.pixelColor(int(image.width() * x), int(image.height() * 0.1)) for x in (0.1, 0.9))
+    assert left.red() > left.green() + 60 and abs(right.red() - right.green()) < 15
+    marker = overview.marker_rect()
+    edge = image.pixelColor(round(marker.left()), round(marker.center().y()))
+    assert edge.red() > 180 and edge.green() > 160 and edge.blue() < 120
+
+
+# -- Damaged or unusual files --
+
+@pytest.mark.parametrize("fmt, name, content", [
+    ("yolo", "a.txt", "zero 0.5 0.5 0.1 0.1\n"),
+    ("voc", "a.xml", "<annotation><object>"),
+    ("coco", "annotations.json", "{ not json"),
+])
+def test_damaged_annotation_file_is_reported_and_never_overwritten(gui, fmt, name, content):
+    folder = gui.folder / f"annotations_{fmt}"
+    folder.mkdir()
+    (folder / name).write_text(content)
+    gui.open(fmt)
+    assert name in gui.status_message() + str(gui.messages)
+    if gui.photo == "a.png":
+        gui.draw("cat", 50, 40, 150, 120)
+        gui.save()
+    kept = [p.read_text() for p in folder.iterdir() if p.name.startswith(name)]
+    assert content in kept
+
+
+@pytest.mark.parametrize("name", ["R&D <new>", "\u732b", "a b-c_1"])
+def test_unusual_class_names_survive(gui, fmt, name):
+    """Such names come from files made elsewhere."""
+    gui.open(fmt, classes=(name,))
+    gui.draw(name, 50, 40, 150, 120)
+    gui.save()
+    gui.start().open()
+    assert [b[0] for b in gui.summary()] == [name]
+
+
+
+
+def test_damaged_project_file_is_kept(gui):
+    path = gui.folder / "alchemyannotate_project.json"
+    path.write_text('{"review_status": {"a.png": "clean"')
+    gui.picked_path = str(gui.folder)
+    gui.press("Ctrl+O")
+    assert gui.photo == "a.png"
+    assert "clean" in (gui.folder / "alchemyannotate_project.json.damaged").read_text()
+
+
+@pytest.mark.parametrize("regions", [False, True])
+def test_export_ticks_copying_for_ignore_regions(gui, regions):
+    dialog = TrainingExportDialog(AnnotationFormat.COCO, 3, 0, "", regions)
+    assert dialog.options.copy_photos is regions
+
+
+def test_headings_can_be_read_in_both_themes(gui):
+    gui.open("yolo")
+    panels = (gui.window.sidebar, gui.window.class_panel, gui.window.box_list_panel)
+    for dark in (True, False):
+        gui.window._dark_action.setChecked(dark)
+        gui.process()
+        for panel in panels:
+            image = panel._header.grab().toImage()
+            shades = [image.pixelColor(x, y).lightness() for x in range(image.width()) for y in range(image.height())]
+            assert max(shades) - min(shades) > 120, (type(panel).__name__, dark)
+
+
+def test_empty_checkbox_can_be_seen_in_both_themes(gui):
+    box = gui.window.sidebar._confidence_check
+    for dark in (True, False):
+        gui.window._dark_action.setChecked(dark)
+        gui.process()
+        image = box.grab().toImage()
+        row = [image.pixelColor(x, image.height() // 2).lightness() for x in range(14)]
+        # The box against the empty space right of it
+        assert max(row) - min(row) > 40, (dark, row)
+
+
+# -- Known problems. A test that starts to pass fails the run, so this list stays right --
+
+@pytest.mark.xfail(strict=True, reason="both photos use a.txt, so the last one saved wins")
+def test_photos_that_differ_only_in_extension(gui):
+    add_photos(gui.folder, "a.jpg")
+    gui.open("yolo")
+    gui.go("a.png")
+    gui.draw("cat", 50, 50, 100, 100)
+    gui.go("a.jpg")
+    gui.draw("dog", 150, 50, 200, 100)
+    gui.save()
+    gui.start().open()
+    assert [b[0] for b in gui.summary("a.png")] == ["cat"]
+    assert [b[0] for b in gui.summary("a.jpg")] == ["dog"]
+
+
+@pytest.mark.xfail(strict=True, reason="ids are numbered again on every save")
+def test_coco_ids_stay_the_same(gui):
+    (gui.folder / "annotations_coco").mkdir()
+    (gui.folder / "annotations_coco" / "annotations.json").write_text(json.dumps({
+        "images": [{"id": 70, "file_name": "b.png", "width": 400, "height": 300}],
+        "annotations": [{"id": 900, "image_id": 70, "category_id": 8, "bbox": [10, 10, 50, 50]}],
+        "categories": [{"id": 8, "name": "cat"}],
+    }))
+    gui.open("coco", classes=())
+    gui.draw("cat", 50, 50, 100, 100)
+    gui.save()
+    data = gui.coco()
+    assert 70 in {i["id"] for i in data["images"]}
+    assert 900 in {a["id"] for a in data["annotations"]}
+    assert 8 in {c["id"] for c in data["categories"]}

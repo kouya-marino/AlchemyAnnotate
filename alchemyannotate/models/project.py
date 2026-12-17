@@ -4,6 +4,8 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from alchemyannotate.utils.files import keep_damaged_copy
+
 
 PROJECT_FILENAME = "alchemyannotate_project.json"
 
@@ -45,7 +47,11 @@ class ProjectConfig:
     def load(cls, path: Path) -> ProjectConfig:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (FileNotFoundError, json.JSONDecodeError):
+        except FileNotFoundError:
+            return cls()
+        except ValueError:
+            # It also holds the clean marks, so don't let the next save wipe it
+            keep_damaged_copy(path)
             return cls()
         return cls(
             image_folder=data.get("image_folder", ""),

@@ -25,7 +25,9 @@ class ClassRegistry:
         """Add a class and return its assigned color. No-op if already exists."""
         if name in self._colors:
             return self._colors[name]
-        color = QColor(COLOR_PALETTE[len(self._classes) % len(COLOR_PALETTE)])
+        used = {c.name() for c in self._colors.values()}
+        free = [c for c in COLOR_PALETTE if c not in used]
+        color = QColor(free[0] if free else COLOR_PALETTE[len(self._classes) % len(COLOR_PALETTE)])
         self._classes.append(name)
         self._colors[name] = color
         return color

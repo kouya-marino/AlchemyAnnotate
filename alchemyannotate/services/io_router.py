@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
+from typing import TypeVar
 
 from alchemyannotate.models.annotation import ImageAnnotation
 from alchemyannotate.services.io_coco import CocoIO, CocoMetadata
 from alchemyannotate.services.io_voc import VocIO
 from alchemyannotate.services.io_yolo import YoloIO
 from alchemyannotate.utils.constants import ANNOTATION_FOLDER_NAMES, AnnotationFormat
+from alchemyannotate.utils.files import keep_damaged_copy
+
+T = TypeVar("T")
 
 
 class IORouter:
@@ -17,6 +22,20 @@ class IORouter:
         self._format = fmt
         self._coco_metadata: CocoMetadata | None = None
         self.class_groups: dict[str, str] = {}
+        # Names of files that could not be read. A copy of each was kept
+        self.damaged: list[str] = []
+
+    def _read(self, path: Path, read: Callable[[], T]) -> T | None:
+        """Read a file. If it is damaged, keep a copy, since saving would overwrite it."""
+        try:
+            return read()
+        except OSError:
+            raise
+        except Exception:  # whatever the parsers make of a broken file
+            keep_damaged_copy(path)
+            if path.name not in self.damaged:
+                self.damaged.append(path.name)
+            return None
 
     @property
     def format(self) -> AnnotationFormat:
@@ -29,6 +48,9 @@ class IORouter:
     @property
     def coco_metadata(self) -> CocoMetadata:
         return self._coco_metadata or CocoMetadata()
+
+    def forget_coco_metadata(self) -> None:
+        self._coco_metadata = None
 
     def annotation_folder(self, fmt: AnnotationFormat | None = None) -> Path:
         fmt = fmt or self._format
@@ -88,21 +110,24 @@ class IORouter:
         if self._format == AnnotationFormat.YOLO:
             txt_path = folder / f"{stem}.txt"
             if txt_path.exists():
-                ann = YoloIO.read(txt_path, img_w, img_h, class_list)
-                ann.image_filename = filename
-                ann.in_source = True
-                return ann
+                ann = self._read(txt_path, lambda: YoloIO.read(txt_path, img_w, img_h, class_list))
+                return self._from_file(ann, filename)
         elif self._format == AnnotationFormat.VOC:
             xml_path = folder / f"{stem}.xml"
             if xml_path.exists():
-                ann = VocIO.read(xml_path)
-                ann.image_filename = filename
-                ann.in_source = True
-                return ann
+                ann = self._read(xml_path, lambda: VocIO.read(xml_path))
+                return self._from_file(ann, filename)
         elif self._format == AnnotationFormat.COCO:
             # COCO loads all at once
             return self.load_all([filename], {}, class_list).get(filename)
         return None
+
+    @staticmethod
+    def _from_file(ann: ImageAnnotation | None, filename: str) -> ImageAnnotation | None:
+        if ann:
+            ann.image_filename = filename
+            ann.in_source = True
+        return ann
 
     def load_all(self, image_list: list[str], image_sizes: dict[str, tuple[int, int]], class_list: list[str]) -> dict[str, ImageAnnotation]:
         """Load all annotations for the current format."""
@@ -112,31 +137,23 @@ class IORouter:
 
         if self._format == AnnotationFormat.COCO:
             json_path = folder / "annotations.json"
-            self._coco_metadata = CocoIO.read_metadata(json_path)
-            loaded = CocoIO.read_all(json_path, class_list)
+            result = self._read(json_path, lambda: (
+                CocoIO.read_all(json_path, class_list), CocoIO.read_metadata(json_path)
+            ))
+            loaded, self._coco_metadata = result or ({}, CocoMetadata())
             for ann in loaded.values():
                 ann.in_source = True
             return loaded
 
-        result: dict[str, ImageAnnotation] = {}
+        loaded = {}
         for filename in image_list:
-            stem = Path(filename).stem
-            if self._format == AnnotationFormat.YOLO:
-                txt_path = folder / f"{stem}.txt"
-                if txt_path.exists():
-                    img_w, img_h = image_sizes.get(filename, (0, 0))
-                    ann = YoloIO.read(txt_path, img_w, img_h, class_list)
-                    ann.image_filename = filename
-                    ann.in_source = True
-                    result[filename] = ann
-            elif self._format == AnnotationFormat.VOC:
-                xml_path = folder / f"{stem}.xml"
-                if xml_path.exists():
-                    ann = VocIO.read(xml_path)
-                    ann.image_filename = filename
-                    ann.in_source = True
-                    result[filename] = ann
-        return result
+            size = image_sizes.get(filename, (0, 0))
+            if self._format == AnnotationFormat.YOLO and not all(size):
+                continue  # the photo can't be read, and YOLO positions mean nothing without its size
+            ann = self.load_annotation(filename, *size, class_list)
+            if ann:
+                loaded[filename] = ann
+        return loaded
 
     @staticmethod
     def detect_existing_formats(base_folder: Path) -> list[AnnotationFormat]:

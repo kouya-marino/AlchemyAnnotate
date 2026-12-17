@@ -116,7 +116,12 @@ alchemyannotate
 | `Ctrl+O` | Open image folder |
 | `Ctrl+S` | Save annotations |
 | `Ctrl+Q` | Quit application |
-| `Delete` | Delete selected bounding box |
+| `B` | Draw boxes (toggle) |
+| `P` | Draw polygons (toggle): click the points, double-click to close, `Esc` or right-click to cancel |
+| `E` | Change the class of the selected annotation |
+| `Delete` | Delete the selected annotation |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo |
+| `Ctrl+C` / `Ctrl+V` | Copy / paste the selected annotation, also to another image |
 | `C` | Mark image as checked and clean (toggle) |
 | `V` | Approve a draft image |
 | `I` | Toggle ignore regions |
@@ -129,6 +134,8 @@ alchemyannotate
 | `Space` + drag, or middle-click drag | Move the image |
 | Drag | Move the image, when drawing is off |
 | `O` | Show or hide the overview of a zoomed image |
+| `L` | Show or hide class names on the image |
+| `F1` | Show all shortcuts |
 
 ---
 
@@ -197,6 +204,14 @@ No other external dependencies. XML and JSON handling use Python standard librar
 ### Can I switch formats after annotating?
 
 Yes. AlchemyAnnotate will prompt you to export existing annotations to the new format when you switch.
+
+### What happens when I delete a class?
+
+If annotations still use it, you choose: move them to another class, delete them, or cancel. YOLO label files hold class numbers, so they are renumbered to keep every label right.
+
+### How do I start again without losing my annotations?
+
+Open the folder and choose **Create new annotations**. The existing annotation folders and the project file are renamed, for example to `annotations_yolo_backup_1`. To go back, rename them again.
 
 ### Where are my annotations saved?
 

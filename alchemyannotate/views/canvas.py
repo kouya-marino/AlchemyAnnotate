@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QMenu,
 )
 
+from alchemyannotate.utils.geometry import shift_inside
 from alchemyannotate.views.overview import OverviewWidget
 
 
@@ -530,6 +531,12 @@ class AnnotationCanvas(QGraphicsView):
 
         # Handle resize / vertex drag
         if self._active_handle and self._move_start:
+            if self._pixmap_item:
+                photo = self._pixmap_item.boundingRect()
+                scene_pos = QPointF(
+                    min(max(scene_pos.x(), photo.left()), photo.right()),
+                    min(max(scene_pos.y(), photo.top()), photo.bottom()),
+                )
             box_id = self._active_handle.parent_box_id
             item = self._box_items.get(box_id)
 
@@ -559,8 +566,8 @@ class AnnotationCanvas(QGraphicsView):
 
         # Handle box/polygon move
         if self._moving and self._move_start and self._move_box_id:
-            delta = scene_pos - self._move_start
             item = self._box_items.get(self._move_box_id)
+            delta = self._keep_inside(item, scene_pos - self._move_start)
             if isinstance(item, BoxRectItem):
                 rect = item.rect()
                 rect.translate(delta)
@@ -571,11 +578,24 @@ class AnnotationCanvas(QGraphicsView):
                 for i in range(polygon.count()):
                     translated.append(polygon.at(i) + delta)
                 item.setPolygon(translated)
-            self._move_start = scene_pos
+            # Only as far as it moved, so a box at the edge waits for the cursor to come back
+            self._move_start = self._move_start + delta
             self._update_handle_positions()
             return True
 
         return False
+
+    def _keep_inside(self, item: BoxRectItem | PolygonItem | None, delta: QPointF) -> QPointF:
+        """Shorten a move so the annotation stays on the photo and keeps its size."""
+        if item is None or self._pixmap_item is None:
+            return delta
+        photo = self._pixmap_item.boundingRect()
+        rect = item.rect() if isinstance(item, BoxRectItem) else item.polygon().boundingRect()
+        rect = rect.translated(delta)
+        return delta + QPointF(
+            shift_inside(rect.left(), rect.right(), photo.width()),
+            shift_inside(rect.top(), rect.bottom(), photo.height()),
+        )
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() == self._pan_button:

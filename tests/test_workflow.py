@@ -253,14 +253,12 @@ def test_ignore_region_does_not_count_as_annotation(open_app, folder):
 
 
 @pytest.mark.parametrize("fmt", ["yolo", "voc"])
-def test_ignore_regions_survive_formats_that_cannot_hold_them(open_app, folder, fmt, monkeypatch):
+def test_ignore_regions_survive_formats_that_cannot_hold_them(open_app, folder, fmt):
     app = open_app(fmt)
     app._canvas_ctrl.create_box(QRectF(10, 10, 20, 20), "", ignore=True)
     app._canvas_ctrl.create_box(QRectF(40, 40, 20, 20), "cat")
     app._on_save()
-    for choice in ("LOAD_EXISTING", "CANCEL"):
-        dialog = module.AnnotationDetectedDialog
-        monkeypatch.setattr(dialog, "choice", getattr(module.AnnotationDetectedChoice, choice))
+    for _ in range(2):
         ann = open_app()._annotation_store.get("a.png")
         assert (len(ann.ignore_regions), [b.class_name for b in ann.objects]) == (1, ["cat"])
 
@@ -453,6 +451,8 @@ def test_export_dialog_explains_the_limits(open_app):
     dialog = TrainingExportDialog(AnnotationFormat.COCO, 2, 1, "", True)
     assert not dialog._groups.isEnabled()
     assert not dialog.options.include_unfinished
+    assert dialog.options.copy_photos and dialog._note.text() == ""
+    dialog._copy.setChecked(False)
     assert "iscrowd" in dialog._note.text()
     dialog._format.setCurrentIndex(dialog._format.findData("yolo"))
     assert not dialog._unfinished.isEnabled()

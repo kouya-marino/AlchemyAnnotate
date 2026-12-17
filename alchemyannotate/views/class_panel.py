@@ -13,6 +13,9 @@ from PySide6.QtWidgets import (
     QLabel,
 )
 
+from alchemyannotate.utils.class_names import is_valid_class_name
+from alchemyannotate.views.header import make_header
+
 
 class ClassPanel(QWidget):
     """Panel for managing annotation classes."""
@@ -21,6 +24,7 @@ class ClassPanel(QWidget):
     class_deleted = Signal(str)
     active_class_changed = Signal(str)
     group_change_requested = Signal(str)  # class name
+    invalid_name_entered = Signal(str)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -28,7 +32,7 @@ class ClassPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
 
         self._header = QLabel("Classes")
-        self._header.setStyleSheet("font-weight: bold; padding: 4px;")
+        make_header(self._header)
         layout.addWidget(self._header)
 
         self._list = QListWidget()
@@ -65,10 +69,25 @@ class ClassPanel(QWidget):
 
     def set_classes(self, classes: list[tuple[str, QColor, str]]) -> None:
         """Populate list. Each tuple is (class_name, color, group)."""
+        self._list.blockSignals(True)
         self._list.clear()
         for name, color, group in classes:
             self._add_item(name, color, group)
+        self._list.blockSignals(False)
         self._header.setText(f"Classes ({len(classes)})")
+        self.show_active(self._active_class)
+
+    def show_active(self, name: str) -> None:
+        """Highlight the class used for new annotations, or none."""
+        self._active_class = ""
+        self._list.blockSignals(True)
+        self._list.setCurrentItem(None)
+        for i in range(self._list.count()):
+            if self._list.item(i).data(Qt.ItemDataRole.UserRole) == name:
+                self._list.setCurrentRow(i)
+                self._active_class = name
+                break
+        self._list.blockSignals(False)
 
     def add_class_item(self, name: str, color: QColor) -> None:
         self._add_item(name, color)
@@ -98,7 +117,9 @@ class ClassPanel(QWidget):
 
     def _on_add_clicked(self) -> None:
         name = self._name_input.text().strip()
-        if name:
+        if name and not is_valid_class_name(name):
+            self.invalid_name_entered.emit(name)
+        elif name:
             self._name_input.clear()
             self.class_added.emit(name)
 
