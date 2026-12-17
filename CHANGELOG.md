@@ -12,6 +12,7 @@ All notable changes to AlchemyAnnotate will be documented in this file.
 - **Import COCO files** from any location (Ctrl+I), including COCO results lists. Photos are matched by file name. Photos that differ in size are skipped, and you choose what happens to photos you already annotated
 - **Import YOLO labels folder**, with or without confidence values
 - **Draft photos**: imported predictions are drafts until you approve the photo (V, or Approve Draft). Approving a photo with nothing left marks it clean
+- The import dialog reminds you to mark unchecked labels as drafts when the file has no confidence values
 - **Class groups**: put classes in a group (e.g. cat, dog and bird in animal), stored as the COCO supercategory
 - **Ignore regions**: boxes or polygons to leave out of training (I). Stored in COCO as `iscrowd`, marked with `alchemyannotate_ignore`
 - **Export Training Data**: writes COCO, YOLO or VOC with subclasses or groups to a new folder. Only finished photos are included unless you choose otherwise, optionally with copies of the photos that have ignore regions painted over

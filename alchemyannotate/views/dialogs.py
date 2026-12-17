@@ -213,10 +213,22 @@ class ImportDialog(QDialog):
         label.setWordWrap(True)
         layout.addWidget(label)
 
-        self._predictions = QCheckBox("These are model predictions: mark the photos as draft")
+        self._predictions = QCheckBox("Predictions or unchecked labels: mark the photos as draft")
         self._predictions.setChecked(is_predictions)
         self._predictions.setToolTip("Draft photos count as finished only after you approve them")
         layout.addWidget(self._predictions)
+
+        # Without confidence values the app can't tell drafts from finished labels
+        self._reminder = QLabel(
+            "This file has no confidence values. If nobody has checked these labels yet, "
+            "tick the box above. Otherwise the photos count as finished."
+        )
+        self._reminder.setWordWrap(True)
+        self._reminder.setStyleSheet("color: #e65100; font-weight: bold;")
+        self._reminder.setVisible(not is_predictions)
+        if not is_predictions:
+            self._predictions.toggled.connect(lambda on: self._reminder.setVisible(not on))
+        layout.addWidget(self._reminder)
 
         self._group = QButtonGroup(self)
         if conflict_count:
