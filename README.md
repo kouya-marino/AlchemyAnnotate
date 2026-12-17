@@ -20,7 +20,14 @@ Export your annotations in **YOLO**, **Pascal VOC**, and **COCO** formats with a
 - **Project Session File** - Remembers your last opened image, selected format, class list, and preferences across sessions
 - **Image Navigation** - Browse images using sidebar, keyboard shortcuts, or arrow keys
 - **Zoom and Pan** - Zoom with Ctrl+Scroll and pan with middle-click for precise annotation on large images
-- **Sidebar Status** - Visual indicators show which images are labeled and which are still pending
+- **Review Status** - The sidebar shows which images are to do, draft, have annotations, or are checked and clean
+- **Photo Filter** - Show images by status, class or low confidence, and step through only those
+- **Import Predictions** - Load COCO files or YOLO labels from any location as drafts, then correct and approve them
+- **Class Groups** - Annotate subclasses once, then train on subclasses or on groups
+- **Ignore Regions** - Mark areas to leave out of training
+- **Training Export** - Write a separate COCO, YOLO or VOC training set without touching your working files
+- **Clean Examples** - Images checked as clean are included in COCO files without annotations, ready to use as negative examples
+- **Extra COCO Fields** - Confidence, notes and other custom fields in a COCO file are kept when you edit and save
 
 ---
 
@@ -110,6 +117,10 @@ alchemyannotate
 | `Ctrl+S` | Save annotations |
 | `Ctrl+Q` | Quit application |
 | `Delete` | Delete selected bounding box |
+| `C` | Mark image as checked and clean (toggle) |
+| `V` | Approve a draft image |
+| `I` | Toggle ignore regions |
+| `Ctrl+I` | Import a COCO file or predictions |
 | `A` or `Left Arrow` | Previous image |
 | `D` or `Right Arrow` | Next image |
 | `Ctrl+0` | Fit image to window |
@@ -127,6 +138,9 @@ When you open a folder, AlchemyAnnotate creates an `alchemyannotate_project.json
 - Last opened image
 - Autosave preferences
 - Recently used class
+- Images checked as clean or waiting for approval
+- Class groups
+- Ignore regions, when the format is YOLO or VOC
 
 This allows you to resume your annotation session exactly where you left off.
 
@@ -188,6 +202,33 @@ Inside your image folder, in a subfolder named after the format:
 - `annotations_yolo/` for YOLO format
 - `annotations_voc/` for Pascal VOC format
 - `annotations_coco/` for COCO format
+
+### How do I mark images with nothing to annotate?
+
+Press `C`. The image then counts as finished and is included in COCO files with no annotations. Images you only opened are not added.
+
+Every image entry in the COCO file has an `alchemyannotate_status`:
+
+| Status | Meaning | Use for training |
+|---|---|---|
+| `has_boxes` | Annotated | Yes |
+| `clean` | Checked, nothing to annotate | Yes, as a negative example |
+| `draft` | Predictions nobody has approved | No |
+| `todo` | Not checked yet | No |
+
+### How do I review model predictions?
+
+Use `File > Import COCO File` (`Ctrl+I`) or `File > Import YOLO Labels Folder`. The images become drafts. Correct or delete wrong boxes, then press `V` to approve the image. Use the filter to go through drafts or low-confidence boxes only.
+
+The COCO file should list each image with its `file_name`, `width` and `height`, and give each annotation a `score`. Work in COCO format to keep the confidence values: YOLO and VOC files can't store them.
+
+### How do I train on groups instead of subclasses?
+
+Select a class, click **Set Group...** and enter a group such as `animal`. Then use `File > Export Training Data` and choose groups. Classes without a group keep their own name. Your working files always keep the subclasses.
+
+### How do ignore regions affect training?
+
+In COCO they are written as `iscrowd`. COCO evaluation skips them, but some trainers, including Detectron2, treat the area as background. To hide an area completely, export training data with **Copy the photos, with ignore regions painted over in grey**.
 
 ### Does it support polygons or segmentation masks?
 

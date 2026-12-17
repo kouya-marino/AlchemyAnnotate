@@ -20,6 +20,7 @@ class ClassPanel(QWidget):
     class_added = Signal(str)
     class_deleted = Signal(str)
     active_class_changed = Signal(str)
+    group_change_requested = Signal(str)  # class name
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -45,6 +46,12 @@ class ClassPanel(QWidget):
         add_row.addWidget(self._add_btn)
         layout.addLayout(add_row)
 
+        # Group button
+        self._group_btn = QPushButton("Set Group...")
+        self._group_btn.setToolTip("Put the selected class in a group, e.g. cat, dog and bird in animal")
+        self._group_btn.clicked.connect(self._on_group_clicked)
+        layout.addWidget(self._group_btn)
+
         # Delete button
         self._delete_btn = QPushButton("Delete Class")
         self._delete_btn.clicked.connect(self._on_delete_clicked)
@@ -56,11 +63,11 @@ class ClassPanel(QWidget):
     def active_class(self) -> str:
         return self._active_class
 
-    def set_classes(self, classes: list[tuple[str, QColor]]) -> None:
-        """Populate list. Each tuple is (class_name, color)."""
+    def set_classes(self, classes: list[tuple[str, QColor, str]]) -> None:
+        """Populate list. Each tuple is (class_name, color, group)."""
         self._list.clear()
-        for name, color in classes:
-            self._add_item(name, color)
+        for name, color, group in classes:
+            self._add_item(name, color, group)
         self._header.setText(f"Classes ({len(classes)})")
 
     def add_class_item(self, name: str, color: QColor) -> None:
@@ -75,10 +82,10 @@ class ClassPanel(QWidget):
                 break
         self._header.setText(f"Classes ({self._list.count()})")
 
-    def _add_item(self, name: str, color: QColor) -> None:
+    def _add_item(self, name: str, color: QColor, group: str = "") -> None:
         pm = QPixmap(12, 12)
         pm.fill(color)
-        item = QListWidgetItem(QIcon(pm), name)
+        item = QListWidgetItem(QIcon(pm), f"{name}  \u2192 {group}" if group else name)
         item.setData(Qt.ItemDataRole.UserRole, name)
         self._list.addItem(item)
 
@@ -94,6 +101,11 @@ class ClassPanel(QWidget):
         if name:
             self._name_input.clear()
             self.class_added.emit(name)
+
+    def _on_group_clicked(self) -> None:
+        item = self._list.currentItem()
+        if item:
+            self.group_change_requested.emit(item.data(Qt.ItemDataRole.UserRole))
 
     def _on_delete_clicked(self) -> None:
         item = self._list.currentItem()

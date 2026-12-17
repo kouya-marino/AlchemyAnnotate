@@ -57,22 +57,28 @@ class BoxListPanel(QWidget):
         self._updating = False
 
     def set_boxes(self, boxes: list[dict]) -> None:
-        """Populate box list. Each dict has: id, class_name, annotation_type, xmin, ymin, xmax, ymax, points."""
+        """Populate box list. Each dict has: id, class_name, annotation_type, xmin, ymin, xmax, ymax, points, confidence, extra."""
         self._updating = True
         self._list.clear()
         self._box_ids.clear()
         for b in boxes:
             ann_type = b.get("annotation_type", "bbox")
+            name = "Ignore region" if b.get("ignore") else b["class_name"]
             if ann_type == "polygon":
                 n_pts = len(b.get("points", []))
-                label = f"{b['class_name']}: polygon ({n_pts} pts)"
+                label = f"{name}: polygon ({n_pts} pts)"
             else:
-                label = f"{b['class_name']}: ({b['xmin']:.0f},{b['ymin']:.0f})-({b['xmax']:.0f},{b['ymax']:.0f})"
+                label = f"{name}: ({b['xmin']:.0f},{b['ymin']:.0f})-({b['xmax']:.0f},{b['ymax']:.0f})"
+            if b.get("confidence") is not None:
+                label += f"  [{b['confidence']:.2f}]"
             item = QListWidgetItem(label)
+            item.setToolTip("\n".join(
+                f"{k}: {v}" for k, v in b.get("extra", {}).items() if k != "segmentation"
+            ))
             item.setData(Qt.ItemDataRole.UserRole, b["id"])
             self._list.addItem(item)
             self._box_ids.append(b["id"])
-        self._header.setText(f"Annotations ({len(boxes)})")
+        self._header.setText(f"Annotations ({sum(not b.get('ignore') for b in boxes)})")
         self._updating = False
 
     def select_box(self, box_id: str | None) -> None:

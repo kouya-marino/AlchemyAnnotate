@@ -14,6 +14,15 @@ class AnnotationType(str, Enum):
     POLYGON = "polygon"
 
 
+class ReviewStatus(str, Enum):
+    """Where a photo stands in the labelling process."""
+
+    TODO = "todo"
+    DRAFT = "draft"  # model predictions nobody has approved yet
+    HAS_BOXES = "has_boxes"
+    CLEAN = "clean"  # checked by a person, nothing to annotate
+
+
 ANNOTATION_FOLDER_NAMES = {
     AnnotationFormat.YOLO: "annotations_yolo",
     AnnotationFormat.VOC: "annotations_voc",

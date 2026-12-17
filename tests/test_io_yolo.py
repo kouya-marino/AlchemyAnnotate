@@ -127,3 +127,15 @@ def test_yolo_mixed_bbox_polygon():
         assert restored.boxes[0].annotation_type == "bbox"
         assert restored.boxes[1].annotation_type == "polygon"
         assert len(restored.boxes[1].points) == 3
+
+
+def test_yolo_reads_lines_with_confidence():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = Path(tmpdir) / "a.txt"
+        path.write_text(
+            "0 0.5 0.5 0.2 0.2 0.87\n"
+            "0 0.1 0.1 0.5 0.1 0.5 0.5 0.64\n"
+        )
+        box, polygon = YoloIO.read(path, 100, 100, ["cat"]).boxes
+        assert (box.annotation_type, box.confidence) == ("bbox", 0.87)
+        assert (polygon.annotation_type, len(polygon.points), polygon.confidence) == ("polygon", 3, 0.64)

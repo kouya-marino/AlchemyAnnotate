@@ -29,13 +29,18 @@ class ImageLoader:
     def scan_folder(self, folder: str | Path) -> list[str]:
         """Scan folder for image files, return sorted filename list."""
         self._folder = Path(folder)
-        self._image_list = sorted(
-            f.name
-            for f in self._folder.iterdir()
-            if f.is_file() and f.suffix.lower() in IMAGE_EXTENSIONS
-        )
+        self._image_list = self.list_images(folder)
         self._cache.clear()
         return self._image_list
+
+    @staticmethod
+    def list_images(folder: str | Path) -> list[str]:
+        """Sorted image filenames in a folder, without opening it."""
+        return sorted(
+            f.name
+            for f in Path(folder).iterdir()
+            if f.is_file() and f.suffix.lower() in IMAGE_EXTENSIONS
+        )
 
     def load_pixmap(self, filename: str) -> QPixmap | None:
         """Load a QPixmap for the given filename, with LRU caching."""

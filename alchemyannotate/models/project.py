@@ -19,6 +19,12 @@ class ProjectConfig:
     annotation_output_folder: str = ""
     autosave_enabled: bool = True
     recently_used_class: str = ""
+    # filename -> "clean", "draft" or "todo" ("todo" records that a mark was removed)
+    review_status: dict[str, str] = field(default_factory=dict)
+    # filename -> ignore regions, for formats whose files can't hold them (YOLO, VOC)
+    ignore_regions: dict[str, list[dict]] = field(default_factory=dict)
+    # class name -> group name ("" records that a group was removed)
+    class_groups: dict[str, str] = field(default_factory=dict)
 
     def save(self, path: Path) -> None:
         data = {
@@ -29,6 +35,9 @@ class ProjectConfig:
             "annotation_output_folder": self.annotation_output_folder,
             "autosave_enabled": self.autosave_enabled,
             "recently_used_class": self.recently_used_class,
+            "review_status": self.review_status,
+            "ignore_regions": self.ignore_regions,
+            "class_groups": self.class_groups,
         }
         path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
@@ -46,4 +55,7 @@ class ProjectConfig:
             annotation_output_folder=data.get("annotation_output_folder", ""),
             autosave_enabled=data.get("autosave_enabled", True),
             recently_used_class=data.get("recently_used_class", ""),
+            review_status=data.get("review_status", {}),
+            ignore_regions=data.get("ignore_regions", {}),
+            class_groups=data.get("class_groups", {}),
         )

@@ -65,12 +65,7 @@ class AutosaveService(QObject):
         try:
             if self._io_router.format == AnnotationFormat.COCO:
                 # COCO needs to write all annotations at once
-                all_anns = {}
-                for fname in self._store.all_filenames():
-                    ann = self._store.get(fname)
-                    if ann and ann.boxes:
-                        all_anns[fname] = ann
-                self._io_router.save_all(all_anns, class_list)
+                self._io_router.save_all(self._store.annotations_to_save(), class_list)
                 for fname in dirty:
                     self._store.mark_clean(fname)
             else:

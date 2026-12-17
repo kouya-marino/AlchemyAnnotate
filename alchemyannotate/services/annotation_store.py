@@ -3,6 +3,7 @@ from __future__ import annotations
 from PySide6.QtCore import QObject, Signal
 
 from alchemyannotate.models.annotation import ImageAnnotation
+from alchemyannotate.utils.constants import ReviewStatus
 
 
 class AnnotationStore(QObject):
@@ -33,6 +34,10 @@ class AnnotationStore(QObject):
         self.annotation_changed.emit(filename)
 
     def mark_dirty(self, filename: str) -> None:
+        ann = self._annotations.get(filename)
+        if ann and ann.objects:
+            # Adding a box withdraws the "clean" mark, even if the box is deleted later
+            ann.checked_clean = False
         self._dirty.add(filename)
         self.annotation_changed.emit(filename)
 
@@ -44,7 +49,15 @@ class AnnotationStore(QObject):
 
     def has_annotations(self, filename: str) -> bool:
         ann = self._annotations.get(filename)
-        return ann is not None and len(ann.boxes) > 0
+        return ann is not None and len(ann.objects) > 0
+
+    def status(self, filename: str) -> ReviewStatus:
+        ann = self._annotations.get(filename)
+        return ann.status if ann else ReviewStatus.TODO
+
+    def annotations_to_save(self) -> dict[str, ImageAnnotation]:
+        """Everything that belongs in a full save or export."""
+        return {f: ann for f, ann in self._annotations.items() if ann.should_save}
 
     def all_filenames(self) -> list[str]:
         return list(self._annotations.keys())

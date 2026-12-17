@@ -2,6 +2,39 @@
 
 All notable changes to AlchemyAnnotate will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Checked and clean status**: mark a photo as checked with nothing to annotate (C, or the Checked Clean toolbar button). The sidebar shows to do, has annotations, and checked and clean. Adding an annotation withdraws the mark
+- **Clean photos in COCO**: photos checked as clean are saved and exported without annotations, as are photos already listed in the COCO file. Photos that were only opened are left out
+- Each COCO image entry has an `alchemyannotate_status` of `todo`, `draft`, `has_boxes` or `clean`
+- **Photo filter**: show photos by status, class or low confidence. Previous and next follow the filter
+- **Import COCO files** from any location (Ctrl+I), including COCO results lists. Photos are matched by file name. Photos that differ in size are skipped, and you choose what happens to photos you already annotated
+- **Import YOLO labels folder**, with or without confidence values
+- **Draft photos**: imported predictions are drafts until you approve the photo (V, or Approve Draft). Approving a photo with nothing left marks it clean
+- **Class groups**: put classes in a group (e.g. cat, dog and bird in animal), stored as the COCO supercategory
+- **Ignore regions**: boxes or polygons to leave out of training (I). Stored in COCO as `iscrowd`, marked with `alchemyannotate_ignore`
+- **Export Training Data**: writes COCO, YOLO or VOC with subclasses or groups to a new folder. Only finished photos are included unless you choose otherwise, optionally with copies of the photos that have ignore regions painted over
+- **Extra COCO fields are kept**: confidence, notes and any other unknown field on annotations, images, categories and the file itself survive editing, undo and saving
+- Annotation list shows the confidence of draft annotations, with all extra fields in the tooltip
+- Warning before switching from COCO to a format that cannot store extra fields
+
+### Changed
+- Statistics count clean photos as finished and list the photos still to do
+- Switching format exports the annotations in memory instead of re-reading the old files
+
+### Fixed
+- YOLO lines ending in a confidence value were dropped when loading. The confidence is shown but not written back to YOLO files
+- COCO masks in RLE or with several parts were lost on save. They are shown as boxes and kept unless the box is moved or resized
+- Opening a second folder could leave its first photo unloaded
+- COCO categories without annotations were removed on save
+- Editing a COCO folder without loading its existing annotations could remove other photos from the file
+- Deleting the last annotation and quickly returning to the photo could bring it back
+- Undo and redo of a step on another photo drew the annotation on the photo being shown, and could change a photo with the same name in the next folder
+- Changes made less than half a second before opening another folder or quitting were lost. If they cannot be saved, you are asked before they are discarded
+- After opening a folder without photos, further changes to the open photos were saved in that empty folder
+- "Saved" was shown even when saving had failed
+
 ## [1.2.0] - 2026-04-02
 
 ### Added

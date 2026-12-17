@@ -2,24 +2,38 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QRectF
+from PySide6.QtCore import QRectF, Qt
 from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox, QProgressDialog
 
 from alchemyannotate.controllers.canvas_controller import CanvasController
 from alchemyannotate.controllers.navigation_controller import NavigationController
+from alchemyannotate.models.annotation import BoundingBox, ImageAnnotation
 from alchemyannotate.models.class_registry import ClassRegistry
 from alchemyannotate.models.project import ProjectConfig, PROJECT_FILENAME
 from alchemyannotate.services.annotation_store import AnnotationStore
 from alchemyannotate.services.autosave import AutosaveService
-from alchemyannotate.services.format_converter import FormatConverter
 from alchemyannotate.services.image_loader import ImageLoader
+from alchemyannotate.services.importer import (
+    ImportedData,
+    ImportFileError,
+    NeedsReferenceError,
+    find_yolo_classes,
+    match_photos,
+    read_coco_file,
+    read_yolo_folder,
+)
+from alchemyannotate.services.io_coco import CocoMetadata
 from alchemyannotate.services.io_router import IORouter
-from alchemyannotate.utils.constants import AnnotationFormat
+from alchemyannotate.services.training_export import export_training_data
+from alchemyannotate.utils.constants import AnnotationFormat, ReviewStatus
 from alchemyannotate.views.dialogs import (
     AnnotationDetectedChoice,
     AnnotationDetectedDialog,
     FormatSwitchChoice,
     FormatSwitchDialog,
+    ImportConflict,
+    ImportDialog,
+    TrainingExportDialog,
 )
 from alchemyannotate.views.main_window import MainWindow
 
@@ -37,6 +51,8 @@ class AppController:
         self._annotation_store = AnnotationStore()
         self._io_router: IORouter | None = None
         self._autosave: AutosaveService | None = None
+        # True once every annotation file of the current format is in the store
+        self._all_loaded = False
 
         # Views
         self.main_window = MainWindow()
@@ -53,6 +69,7 @@ class AppController:
         )
 
         self._connect_signals()
+        self.main_window.close_guard = self._save_pending_edits
 
     def _connect_signals(self) -> None:
         mw = self.main_window
@@ -69,6 +86,12 @@ class AppController:
         mw.draw_mode_toggled.connect(self._on_draw_mode_toggled)
         mw.polygon_mode_toggled.connect(self._on_polygon_mode_toggled)
         mw.edit_class_requested.connect(self._on_edit_class_requested)
+        mw.checked_clean_requested.connect(self._on_checked_clean_requested)
+        mw.approve_requested.connect(self._on_approve_requested)
+        mw.ignore_mode_toggled.connect(self._canvas_ctrl.set_ignore_mode)
+        mw.import_coco_requested.connect(self._on_import_coco)
+        mw.import_yolo_requested.connect(self._on_import_yolo)
+        mw.training_export_requested.connect(self._on_export_training)
 
         # Undo/Redo/Copy/Paste
         mw.undo_requested.connect(self._on_undo)
@@ -87,6 +110,7 @@ class AppController:
 
         # Sidebar
         mw.sidebar.image_selected.connect(self._on_sidebar_image_selected)
+        mw.sidebar.filter_changed.connect(self._on_filter_changed)
 
         # Navigation
         self._nav_ctrl.image_changed.connect(self._on_image_changed)
@@ -95,6 +119,7 @@ class AppController:
         self._canvas_ctrl.box_created.connect(self._on_box_modified)
         self._canvas_ctrl.box_deleted.connect(self._on_box_modified)
         self._canvas_ctrl.box_modified.connect(self._on_box_modified)
+        self._canvas_ctrl.hidden_photo_changed.connect(self._on_hidden_photo_changed)
         self._canvas_ctrl.selection_changed.connect(self._on_selection_changed)
         self._canvas_ctrl.class_prompt_needed.connect(self._on_class_prompt_needed)
         self._canvas_ctrl.polygon_class_prompt_needed.connect(self._on_polygon_class_prompt_needed)
@@ -102,6 +127,7 @@ class AppController:
         # Class panel
         mw.class_panel.class_added.connect(self._on_class_added)
         mw.class_panel.class_deleted.connect(self._on_class_deleted)
+        mw.class_panel.group_change_requested.connect(self._on_group_change_requested)
         mw.class_panel.active_class_changed.connect(self._on_active_class_changed)
 
         # Box list panel
@@ -122,7 +148,33 @@ class AppController:
     def _on_folder_dropped(self, folder_str: str) -> None:
         self._open_folder(Path(folder_str))
 
+    def _save_pending_edits(self) -> bool:
+        """Save what autosave has not written yet. False if the user wants to stay."""
+        if not self._autosave:
+            return True
+        self._autosave.save_now()
+        unsaved = sorted(self._annotation_store.dirty_files())
+        if not unsaved:
+            return True
+        names = ", ".join(unsaved[:5]) + (", ..." if len(unsaved) > 5 else "")
+        reply = QMessageBox.warning(
+            self.main_window,
+            "Annotations Not Saved",
+            f"The latest changes could not be saved for: {names}\n\n"
+            "Continue and lose these changes?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return reply == QMessageBox.StandardButton.Yes
+
     def _open_folder(self, folder: Path) -> None:
+        # Both checks come first: everything below replaces the state of the open folder
+        if not ImageLoader.list_images(folder):
+            self.main_window.show_status_message("No images found in folder")
+            return
+        if not self._save_pending_edits():
+            return
+
         # Load project config if it exists
         project_path = folder / PROJECT_FILENAME
         self._project_config = ProjectConfig.load(project_path)
@@ -134,6 +186,7 @@ class AppController:
 
         # Set up IO router
         self._io_router = IORouter(folder, fmt)
+        self._io_router.class_groups = self._project_config.class_groups
 
         # Set up autosave
         if self._autosave:
@@ -152,17 +205,20 @@ class AppController:
 
         # Scan images
         images = self._image_loader.scan_folder(folder)
-        if not images:
-            self.main_window.show_status_message("No images found in folder")
-            return
 
         # Clear old state
         self._annotation_store.clear()
+        self._canvas_ctrl.clear_history()
+        self._all_loaded = False
+        self._nav_ctrl.reset()
+        self._nav_ctrl.set_visible(None)
+        self.main_window.sidebar.reset_filter()
 
         # Detect existing annotations
         existing_formats = IORouter.detect_existing_formats(folder)
         if existing_formats:
-            self._handle_existing_annotations(existing_formats, folder, images)
+            self._handle_existing_annotations(existing_formats, folder)
+        self._restore_from_project(images)
 
         # Update UI
         self.main_window.sidebar.set_images(images)
@@ -183,7 +239,7 @@ class AppController:
             self._canvas_ctrl.set_active_class(self._project_config.recently_used_class)
 
     def _handle_existing_annotations(
-        self, existing_formats: list[AnnotationFormat], folder: Path, images: list[str]
+        self, existing_formats: list[AnnotationFormat], folder: Path
     ) -> None:
         dialog = AnnotationDetectedDialog(
             [f.value for f in existing_formats], self.main_window
@@ -204,29 +260,109 @@ class AppController:
             self._io_router.format = load_fmt
             self.main_window.set_format(load_fmt.value)
 
-            image_sizes = {}
-            for fname in images:
-                image_sizes[fname] = self._image_loader.get_image_size(fname)
-
-            class_list = self._class_registry.classes
-
             if load_fmt == AnnotationFormat.YOLO:
                 from alchemyannotate.services.io_yolo import YoloIO
                 yolo_folder = folder / "annotations_yolo"
                 yolo_classes = YoloIO.read_classes_txt(yolo_folder)
                 if yolo_classes:
-                    class_list = yolo_classes
-                    self._class_registry.set_classes(class_list)
+                    self._class_registry.set_classes(yolo_classes)
 
-            all_anns = self._io_router.load_all(images, image_sizes, class_list)
-            for fname, ann in all_anns.items():
-                self._annotation_store.set(fname, ann)
-                self._annotation_store.mark_clean(fname)
+            self._load_all_annotations()
 
-            for ann in all_anns.values():
-                for box in ann.boxes:
-                    if not self._class_registry.has_class(box.class_name):
-                        self._class_registry.add_class(box.class_name)
+    def _load_all_annotations(self) -> None:
+        """Read every annotation of the current format into the store."""
+        images = self._image_loader.image_list
+        image_sizes = {f: self._image_loader.get_image_size(f) for f in images}
+        class_list = self._class_registry.classes
+        loaded = self._io_router.load_all(images, image_sizes, class_list)
+        # COCO adds its categories to class_list, including ones no box uses yet
+        for name in class_list:
+            self._class_registry.add_class(name)
+        if self._io_router.format == AnnotationFormat.COCO:
+            self._adopt_groups(self._io_router.coco_metadata)
+        self._adopt_loaded(loaded)
+        self._all_loaded = True
+
+    def _adopt_loaded(self, loaded: dict[str, ImageAnnotation]) -> None:
+        """Put annotations read from disk in the store, without replacing newer work."""
+        unsaved = self._annotation_store.dirty_files()
+        marks = self._project_config.review_status
+        changed = False
+        for fname, ann in loaded.items():
+            if fname in unsaved or self._annotation_store.has_annotations(fname):
+                continue
+            # The project file is newer than a status stored in a COCO file
+            if fname in marks:
+                ann.checked_clean = marks[fname] == ReviewStatus.CLEAN.value and not ann.objects
+                # When the two disagree, asking for one more look is the safe choice
+                ann.draft = ann.draft or marks[fname] == ReviewStatus.DRAFT.value
+            if not ann.ignore_regions:
+                current = self._annotation_store.get(fname)
+                ann.boxes += current.ignore_regions if current else self._saved_regions(fname)
+            self._annotation_store.set(fname, ann)
+            self._annotation_store.mark_clean(fname)
+            for box in ann.objects:
+                self._class_registry.add_class(box.class_name)
+            # Record the status, since YOLO and VOC files can't
+            changed = self._record_in_project(fname) or changed
+        if changed:
+            self._save_project_config()
+
+    def _adopt_groups(self, metadata: CocoMetadata) -> None:
+        """Use the supercategories of a COCO file as groups, unless the project has its own."""
+        groups = self._project_config.class_groups
+        for name, details in metadata.categories.items():
+            group = details.get("supercategory")
+            # Some tools write "none" for classes without one
+            if isinstance(group, str) and group.strip().lower() not in ("", "none"):
+                groups.setdefault(name, group)
+
+    def _saved_regions(self, fname: str) -> list[BoundingBox]:
+        """Ignore regions from the project file, for formats that can't hold them."""
+        if self._io_router.format == AnnotationFormat.COCO:
+            return []
+        return [BoundingBox.from_dict(r) for r in self._project_config.ignore_regions.get(fname, [])]
+
+    def _restore_from_project(self, images: list[str]) -> None:
+        """Apply the project file's status and ignore regions to photos not loaded from disk."""
+        for fname in images:
+            if self._annotation_store.get(fname) is not None:
+                continue
+            mark = self._project_config.review_status.get(fname)
+            regions = self._saved_regions(fname)
+            if mark in (ReviewStatus.CLEAN.value, ReviewStatus.DRAFT.value) or regions:
+                size = self._image_loader.get_image_size(fname)
+                ann = self._annotation_store.get_or_create(fname, *size)
+                ann.checked_clean = mark == ReviewStatus.CLEAN.value
+                ann.draft = mark == ReviewStatus.DRAFT.value
+                ann.boxes = regions
+
+    def _record_in_project(self, fname: str) -> bool:
+        """Note a photo's status and ignore regions in the project file. True if they changed."""
+        config = self._project_config
+        ann = self._annotation_store.get(fname)
+        status = self._annotation_store.status(fname)
+        changed = False
+
+        mark = None
+        if status in (ReviewStatus.CLEAN, ReviewStatus.DRAFT):
+            mark = status.value
+        elif fname in config.review_status:
+            mark = ReviewStatus.TODO.value
+        if mark and config.review_status.get(fname) != mark:
+            config.review_status[fname] = mark
+            changed = True
+
+        # A COCO file holds its own ignore regions
+        if self._io_router and self._io_router.format != AnnotationFormat.COCO:
+            regions = [b.to_dict() for b in ann.ignore_regions] if ann else []
+            if regions != config.ignore_regions.get(fname, []):
+                if regions:
+                    config.ignore_regions[fname] = regions
+                else:
+                    del config.ignore_regions[fname]
+                changed = True
+        return changed
 
     # -- Image navigation --
 
@@ -241,29 +377,31 @@ class AppController:
         self.main_window.canvas.set_image(pixmap)
 
         img_w, img_h = pixmap.width(), pixmap.height()
+
+        if self._io_router and not self._all_loaded:
+            if self._io_router.format == AnnotationFormat.COCO:
+                # One file holds every photo, and saving rewrites all of it
+                self._load_all_annotations()
+                self._update_sidebar_statuses()
+            else:
+                loaded = self._io_router.load_annotation(
+                    filename, img_w, img_h, self._class_registry.classes
+                )
+                if loaded:
+                    self._adopt_loaded({filename: loaded})
+            self._refresh_class_panel()
+
         ann = self._annotation_store.get_or_create(filename, img_w, img_h)
         if ann.image_width == 0:
             ann.image_width = img_w
             ann.image_height = img_h
 
-        if not ann.boxes and self._io_router:
-            loaded = self._io_router.load_annotation(
-                filename, img_w, img_h, self._class_registry.classes
-            )
-            if loaded and loaded.boxes:
-                ann.boxes = loaded.boxes
-                ann.image_width = loaded.image_width or img_w
-                ann.image_height = loaded.image_height or img_h
-                self._annotation_store.mark_clean(filename)
-                for box in loaded.boxes:
-                    if not self._class_registry.has_class(box.class_name):
-                        self._class_registry.add_class(box.class_name)
-                self._refresh_class_panel()
-
         self._canvas_ctrl.set_current_image(filename)
         self._canvas_ctrl.render_boxes(filename)
         self._refresh_box_list()
         self._refresh_labels()
+        self._refresh_current_status()
+        self._apply_filter()
 
         self._project_config.last_opened_image = filename
         self._save_project_config()
@@ -273,7 +411,13 @@ class AppController:
     def _on_box_modified(self, _box_id: str) -> None:
         self._refresh_box_list()
         self._refresh_labels()
-        self._update_current_sidebar_status()
+        self._refresh_current_status()
+
+    def _on_hidden_photo_changed(self, filename: str) -> None:
+        self.main_window.sidebar.update_status(filename, self._annotation_store.status(filename))
+        if self._record_in_project(filename):
+            self._save_project_config()
+        self.main_window.show_status_message(f"Changed {filename}, which is not the photo shown")
 
     def _on_selection_changed(self, box_id: str) -> None:
         self.main_window.box_list_panel.select_box(box_id if box_id else None)
@@ -289,6 +433,270 @@ class AppController:
         self._canvas_ctrl.change_box_class(box_id, new_class)
         self._refresh_box_list()
         self._refresh_labels()
+
+    # -- Review status --
+
+    def _on_checked_clean_requested(self) -> None:
+        """Toggle the clean mark on the current photo."""
+        filename = self._nav_ctrl.current_filename
+        ann = self._annotation_store.get(filename) if filename else None
+        if ann is None:
+            self.main_window.set_review_state(clean=False, draft=False)
+            return
+        if ann.objects:
+            self.main_window.show_status_message(
+                "This photo has annotations. Delete them before marking it as clean."
+            )
+        else:
+            ann.checked_clean = not ann.checked_clean
+            ann.draft = False
+            self._annotation_store.mark_dirty(filename)
+        self._refresh_current_status()
+
+    def _on_approve_requested(self) -> None:
+        """Accept everything left on a draft photo. With nothing left, the photo is clean."""
+        filename = self._nav_ctrl.current_filename
+        ann = self._annotation_store.get(filename) if filename else None
+        if ann is None or not ann.draft:
+            return
+        ann.draft = False
+        ann.checked_clean = not ann.objects
+        self._annotation_store.mark_dirty(filename)
+        self._refresh_current_status()
+        self.main_window.show_status_message(
+            "Approved" if ann.objects else "Approved: nothing left, so the photo is clean"
+        )
+
+    # -- Photo filter --
+
+    def _on_filter_changed(self) -> None:
+        if not self._image_loader.image_list:
+            return
+        if self.main_window.sidebar.photo_filter.active and not self._all_loaded:
+            self._load_all_annotations()
+            self._refresh_class_panel()
+            self._update_sidebar_statuses()
+        visible = self._apply_filter()
+        current = self._nav_ctrl.current_filename
+        if visible and current not in visible:
+            images = self._image_loader.image_list
+            start = max(0, self._nav_ctrl.current_index)
+            # The next match after the current photo, or else the first one
+            self._nav_ctrl.go_to_image(
+                next(f for f in images[start:] + images[:start] if f in visible)
+            )
+        elif visible is not None and not visible:
+            self.main_window.show_status_message("No photos match the filter")
+
+    def _apply_filter(self) -> set[str] | None:
+        """Show the matching photos. Photos that stop matching stay until the next move."""
+        photo_filter = self.main_window.sidebar.photo_filter
+        visible = None
+        if photo_filter.active:
+            visible = {
+                f for f in self._image_loader.image_list
+                if photo_filter.matches(self._annotation_store.get(f))
+            }
+        self._nav_ctrl.set_visible(visible)
+        self.main_window.sidebar.show_only(visible)
+        return visible
+
+    # -- Import --
+
+    def _on_import_coco(self) -> None:
+        if not self._ready_for_import():
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self.main_window, "Import COCO File", "", "COCO JSON (*.json);;All files (*)"
+        )
+        if not path:
+            return
+        try:
+            try:
+                data = read_coco_file(Path(path))
+            except NeedsReferenceError as e:
+                QMessageBox.information(
+                    self.main_window, "Dataset File Needed",
+                    f"{e}\nIt has no photo or class names. Next, choose the COCO dataset file "
+                    "the predictions were made for.",
+                )
+                reference, _ = QFileDialog.getOpenFileName(
+                    self.main_window, "COCO Dataset File", "", "COCO JSON (*.json);;All files (*)"
+                )
+                if not reference:
+                    return
+                data = read_coco_file(Path(path), Path(reference))
+        except ImportFileError as e:
+            QMessageBox.warning(self.main_window, "Import Failed", str(e))
+            return
+        self._import(data, Path(path).name)
+
+    def _on_import_yolo(self) -> None:
+        if not self._ready_for_import():
+            return
+        chosen = QFileDialog.getExistingDirectory(self.main_window, "Import YOLO Labels Folder")
+        if not chosen:
+            return
+        folder = Path(chosen)
+        classes = find_yolo_classes(folder)
+        note = "Class names come from classes.txt."
+        if not classes:
+            classes = self._class_registry.classes
+            note = (
+                "No classes.txt found, so class numbers follow your class list: "
+                + (", ".join(f"{i} = {c}" for i, c in enumerate(classes)) or "(empty)")
+            )
+        try:
+            data = read_yolo_folder(
+                folder, self._image_loader.image_list, self._image_loader.get_image_size, classes
+            )
+        except ImportFileError as e:
+            QMessageBox.warning(self.main_window, "Import Failed", str(e))
+            return
+        self._import(data, folder.name, note)
+
+    def _ready_for_import(self) -> bool:
+        if not self._io_router or not self._image_loader.image_list:
+            self.main_window.show_status_message("Open a photo folder first")
+            return False
+        if not self._all_loaded:
+            # Needed to know which photos already have annotations
+            self._load_all_annotations()
+            self._refresh_class_panel()
+        return True
+
+    def _import(self, data: ImportedData, source: str, note: str = "") -> None:
+        result = match_photos(data, self._image_loader.image_list, self._image_loader.get_image_size)
+        with_objects = {f: a for f, a in result.matched.items() if a.objects}
+        summary = [
+            f"{source}: {sum(len(a.objects) for a in with_objects.values())} annotations "
+            f"on {len(with_objects)} of your photos."
+        ]
+        if note:
+            summary.append(note)
+        for names, reason in (
+            (result.not_in_folder, "not in this folder"),
+            (result.wrong_size, "a different size in the file, so boxes would be misplaced"),
+            (result.ambiguous, "the same name as another photo in the file"),
+        ):
+            if names:
+                shown = ", ".join(names[:3]) + (", ..." if len(names) > 3 else "")
+                summary.append(f"Skipped, {reason}: {len(names)} ({shown})")
+        if data.has_confidence and self._io_router.format != AnnotationFormat.COCO:
+            summary.append(
+                f"{self._io_router.format.value.upper()} files can't store confidence. "
+                "Switch to COCO first to keep it."
+            )
+        if not result.matched:
+            QMessageBox.warning(self.main_window, "Nothing to Import", "\n".join(summary))
+            return
+
+        conflicts = {f for f in with_objects if self._has_own_work(f)}
+        dialog = ImportDialog(summary, data.has_confidence, len(conflicts), self.main_window)
+        if dialog.exec() != ImportDialog.DialogCode.Accepted:
+            return
+
+        predictions = dialog.is_predictions
+        if not predictions:
+            for name in data.class_list:
+                self._class_registry.add_class(name)
+        count = 0
+        for fname, ann in result.matched.items():
+            # No detections is not the same as checked and clean, so leave those photos alone
+            if predictions and not ann.objects:
+                continue
+            if self._merge_imported(fname, ann, predictions, dialog.conflict):
+                count += 1
+        self._adopt_groups(data.metadata)
+
+        self._update_project_classes()
+        self._refresh_class_panel()
+        self._update_sidebar_statuses()
+        current = self._nav_ctrl.current_filename
+        if current:
+            self._on_image_changed(current)
+        self.main_window.show_status_message(f"Imported {count} photos", 6000)
+
+    def _has_own_work(self, fname: str) -> bool:
+        ann = self._annotation_store.get(fname)
+        return ann is not None and (bool(ann.objects) or ann.checked_clean)
+
+    def _merge_imported(
+        self, fname: str, new: ImageAnnotation, predictions: bool, conflict: ImportConflict
+    ) -> bool:
+        own = self._has_own_work(fname)
+        if own and (conflict == ImportConflict.KEEP or not new.objects):
+            return False
+        ann = self._annotation_store.get_or_create(fname, new.image_width, new.image_height)
+        draft = predictions or new.draft
+        if own and conflict == ImportConflict.REPLACE:
+            ann.boxes = ann.ignore_regions
+            ann.draft = draft
+        else:
+            ann.draft = ann.draft or draft
+        ann.boxes += new.boxes
+        ann.checked_clean = new.checked_clean and not ann.objects
+        ann.in_source = ann.in_source or not predictions
+        ann.extra = {**new.extra, **ann.extra}
+        for box in new.objects:
+            self._class_registry.add_class(box.class_name)
+        self._annotation_store.mark_dirty(fname)
+        self._record_in_project(fname)
+        return True
+
+    # -- Training export --
+
+    def _on_export_training(self) -> None:
+        if not self._io_router or not self._image_loader.image_list:
+            self.main_window.show_status_message("Open a photo folder first")
+            return
+        if not self._all_loaded:
+            self._load_all_annotations()
+        annotations = self._annotation_store.annotations_to_save()
+        finished = sum(
+            a.status in (ReviewStatus.HAS_BOXES, ReviewStatus.CLEAN) for a in annotations.values()
+        )
+        groups = self._project_config.class_groups
+        used = dict.fromkeys(groups[c] for c in self._class_registry.classes if groups.get(c))
+        dialog = TrainingExportDialog(
+            self._io_router.format, finished, len(annotations) - finished, ", ".join(used),
+            any(a.ignore_regions for a in annotations.values()), self.main_window,
+        )
+        if dialog.exec() != TrainingExportDialog.DialogCode.Accepted:
+            return
+        photo_folder = self._image_loader.folder
+        parent = QFileDialog.getExistingDirectory(
+            self.main_window, "Create Training Folder In", str(photo_folder)
+        )
+        if not parent:
+            return
+
+        box = QProgressDialog("Copying photos...", "Cancel", 0, 0, self.main_window)
+        box.setWindowModality(Qt.WindowModality.WindowModal)
+
+        def progress(done: int, total: int) -> bool:
+            box.setMaximum(total)
+            box.setValue(done)
+            return not box.wasCanceled()
+
+        try:
+            result = export_training_data(
+                annotations, self._image_loader.image_list, photo_folder, Path(parent),
+                self._class_registry.classes, groups, dialog.options,
+                self._io_router.coco_metadata, progress,
+            )
+        except OSError as e:
+            QMessageBox.warning(self.main_window, "Export Failed", str(e))
+            return
+        finally:
+            box.close()
+        if result is None:
+            self.main_window.show_status_message("Export cancelled")
+            return
+        lines = [f"{result.photo_count} photos exported to:", str(result.folder)]
+        if result.skipped:
+            lines += ["", f"Skipped {len(result.skipped)}:", *result.skipped[:10]]
+        QMessageBox.information(self.main_window, "Training Data Exported", "\n".join(lines))
 
     # -- Undo/Redo --
 
@@ -317,24 +725,26 @@ class AppController:
         ann = self._annotation_store.get(filename)
         if not ann:
             return
-        box_labels = {box.id: box.class_name for box in ann.boxes}
+        box_labels = {box.id: "ignored" if box.ignore else box.class_name for box in ann.boxes}
         self.main_window.canvas.update_labels(box_labels)
 
     # -- Statistics --
 
     def _on_show_stats(self) -> None:
         total_images = len(self._image_loader.image_list)
-        labeled = 0
+        status_counts = dict.fromkeys(ReviewStatus, 0)
         total_annotations = 0
         bbox_count = 0
         polygon_count = 0
+        ignore_count = 0
         class_counts: dict[str, int] = {}
 
         for fname in self._image_loader.image_list:
+            status_counts[self._annotation_store.status(fname)] += 1
             ann = self._annotation_store.get(fname)
-            if ann and ann.boxes:
-                labeled += 1
-                for box in ann.boxes:
+            if ann:
+                ignore_count += len(ann.ignore_regions)
+                for box in ann.objects:
                     total_annotations += 1
                     if box.annotation_type == "polygon":
                         polygon_count += 1
@@ -343,8 +753,15 @@ class AppController:
                     class_counts[box.class_name] = class_counts.get(box.class_name, 0) + 1
 
         lines = [
-            f"<b>Images:</b> {labeled} labeled / {total_images} total",
+            f"<b>Images:</b> "
+            f"{status_counts[ReviewStatus.HAS_BOXES] + status_counts[ReviewStatus.CLEAN]} finished"
+            f" / {total_images} total",
+            f"&nbsp;&nbsp;With annotations: {status_counts[ReviewStatus.HAS_BOXES]}",
+            f"&nbsp;&nbsp;Checked and clean: {status_counts[ReviewStatus.CLEAN]}",
+            f"&nbsp;&nbsp;Draft: {status_counts[ReviewStatus.DRAFT]}",
+            f"&nbsp;&nbsp;To do: {status_counts[ReviewStatus.TODO]}",
             f"<b>Annotations:</b> {total_annotations} ({bbox_count} boxes, {polygon_count} polygons)",
+            f"<b>Ignore regions:</b> {ignore_count}",
             "",
             "<b>Per-class counts:</b>",
         ]
@@ -376,8 +793,34 @@ class AppController:
 
     def _on_class_deleted(self, name: str) -> None:
         self._class_registry.remove_class(name)
+        self._project_config.class_groups.pop(name, None)
         self._refresh_class_panel()
         self._update_project_classes()
+
+    def _on_group_change_requested(self, name: str) -> None:
+        groups = self._project_config.class_groups
+        existing = sorted({g for g in groups.values() if g})
+        current = groups.get(name, "")
+        options = ["", *existing]
+        group, ok = QInputDialog.getItem(
+            self.main_window, "Class Group",
+            f"Group for '{name}'. Pick one, type a new name, or leave empty for none:",
+            options, options.index(current), True,
+        )
+        group = group.strip()
+        if not ok or group == current:
+            return
+        groups[name] = group
+        self._save_project_config()
+        self._refresh_class_panel()
+        # No photo changed, so autosave would not write the new group
+        if self._io_router and self._io_router.format == AnnotationFormat.COCO and self._all_loaded:
+            annotations = self._annotation_store.annotations_to_save()
+            if annotations:
+                try:
+                    self._io_router.save_all(annotations, self._class_registry.classes)
+                except OSError as e:
+                    self.main_window.show_status_message(f"Saving the group failed: {e}")
 
     def _on_active_class_changed(self, name: str) -> None:
         self._canvas_ctrl.set_active_class(name)
@@ -487,7 +930,7 @@ class AppController:
             for fname in self._image_loader.image_list:
                 ann = self._annotation_store.get(fname)
                 if ann:
-                    if any(b.annotation_type == "polygon" for b in ann.boxes):
+                    if any(b.annotation_type == "polygon" for b in ann.objects):
                         has_polygons = True
                         break
             if has_polygons:
@@ -504,12 +947,32 @@ class AppController:
                     self.main_window.set_format(old_fmt.value)
                     return
 
-        has_annotations = any(
-            self._annotation_store.has_annotations(f)
-            for f in self._image_loader.image_list
-        )
+        # YOLO and VOC files have no place for the extra fields of a COCO file
+        if old_fmt == AnnotationFormat.COCO and any(
+            box.extra
+            for ann in self._annotation_store.annotations_to_save().values()
+            for box in ann.objects
+        ):
+            reply = QMessageBox.warning(
+                self.main_window,
+                "Extra Fields Not Supported",
+                "Some annotations have extra fields, such as confidence or notes.\n"
+                f"{new_fmt.value.upper()} files cannot store them. They stay in the COCO file,\n"
+                "but exporting back to COCO later can overwrite them.\n\n"
+                "Do you want to continue?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply == QMessageBox.StandardButton.No:
+                self.main_window.set_format(old_fmt.value)
+                return
 
-        if has_annotations:
+        # Write pending changes to the old format before leaving it
+        if self._autosave:
+            self._autosave.save_now()
+
+        exported = False
+        if self._annotation_store.annotations_to_save():
             dialog = FormatSwitchDialog(old_fmt.value, new_fmt.value, self.main_window)
             dialog.exec()
 
@@ -517,18 +980,14 @@ class AppController:
                 self.main_window.set_format(old_fmt.value)
                 return
             elif dialog.choice == FormatSwitchChoice.EXPORT_AND_SWITCH:
-                image_sizes = {}
-                for fname in self._image_loader.image_list:
-                    image_sizes[fname] = self._image_loader.get_image_size(fname)
-
-                FormatConverter.convert(
-                    self._io_router._base_folder,
-                    old_fmt,
-                    new_fmt,
-                    self._image_loader.image_list,
-                    image_sizes,
-                    self._class_registry.classes,
+                if not self._all_loaded:
+                    self._load_all_annotations()
+                # Export from memory: re-reading the old files would lose what they can't store
+                self._io_router.format = new_fmt
+                self._io_router.save_all(
+                    self._annotation_store.annotations_to_save(), self._class_registry.classes
                 )
+                exported = True
                 self.main_window.show_status_message(
                     f"Annotations exported from {old_fmt.value.upper()} to {new_fmt.value.upper()}"
                 )
@@ -537,25 +996,32 @@ class AppController:
         self._project_config.annotation_format = new_fmt.value
         self._save_project_config()
 
+        self._all_loaded = exported
+        for fname in self._annotation_store.all_filenames():
+            self._record_in_project(fname)
+        self._save_project_config()
+        current = self._nav_ctrl.current_filename
+        if current:
+            self._on_image_changed(current)
+        self._refresh_class_panel()
+        self._update_sidebar_statuses()
+
     # -- Save --
 
     def _on_save(self) -> None:
         if self._autosave:
             self._autosave.save_now()
-            self.main_window.show_status_message("Saved")
+            if not self._annotation_store.dirty_files():
+                self.main_window.show_status_message("Saved")
 
     def _on_export_all(self) -> None:
         if not self._io_router:
             return
-        all_anns = {}
-        for fname in self._image_loader.image_list:
-            ann = self._annotation_store.get(fname)
-            if ann and ann.boxes:
-                all_anns[fname] = ann
+        all_anns = self._annotation_store.annotations_to_save()
         if all_anns:
             self._io_router.save_all(all_anns, self._class_registry.classes)
             self.main_window.show_status_message(
-                f"Exported {len(all_anns)} annotations in {self._io_router.format.value.upper()} format"
+                f"Exported {len(all_anns)} photos in {self._io_router.format.value.upper()} format"
             )
         else:
             self.main_window.show_status_message("No annotations to export")
@@ -564,11 +1030,16 @@ class AppController:
 
     def _refresh_class_panel(self) -> None:
         classes = [
-            (name, self._class_registry.get_color(name))
+            (
+                name,
+                self._class_registry.get_color(name),
+                self._project_config.class_groups.get(name, ""),
+            )
             for name in self._class_registry.classes
         ]
         self.main_window.class_panel.set_classes(classes)
         self.main_window.box_list_panel.set_classes(self._class_registry.classes)
+        self.main_window.sidebar.set_classes(self._class_registry.classes)
 
     def _refresh_box_list(self) -> None:
         filename = self._nav_ctrl.current_filename
@@ -579,19 +1050,25 @@ class AppController:
         if not ann:
             self.main_window.box_list_panel.set_boxes([])
             return
-        boxes = [b.to_dict() for b in ann.boxes]
+        boxes = [{**b.to_dict(), "confidence": b.confidence} for b in ann.boxes]
         self.main_window.box_list_panel.set_boxes(boxes)
 
     def _update_sidebar_statuses(self) -> None:
         for fname in self._image_loader.image_list:
-            has = self._annotation_store.has_annotations(fname)
-            self.main_window.sidebar.update_status(fname, has)
+            self.main_window.sidebar.update_status(fname, self._annotation_store.status(fname))
 
-    def _update_current_sidebar_status(self) -> None:
+    def _refresh_current_status(self) -> None:
+        """Show the current photo's status and record it in the project file."""
         filename = self._nav_ctrl.current_filename
-        if filename:
-            has = self._annotation_store.has_annotations(filename)
-            self.main_window.sidebar.update_status(filename, has)
+        if not filename:
+            return
+        status = self._annotation_store.status(filename)
+        self.main_window.sidebar.update_status(filename, status)
+        self.main_window.set_review_state(
+            clean=status == ReviewStatus.CLEAN, draft=status == ReviewStatus.DRAFT
+        )
+        if self._record_in_project(filename):
+            self._save_project_config()
 
     def _update_project_classes(self) -> None:
         self._project_config.class_list = self._class_registry.classes
