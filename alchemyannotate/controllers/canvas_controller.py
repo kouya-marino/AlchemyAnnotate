@@ -127,6 +127,17 @@ class CanvasController(QObject):
         if self._active_class == class_name:
             self.set_active_class("")
 
+    def rename_class(self, old: str, new: str) -> None:
+        """Use the new name in undo steps and the copied annotation too."""
+        saved = [self._clipboard]
+        for cmd in (*self._undo_stack, *self._redo_stack):
+            saved += [cmd.box_before, cmd.box_after]
+        for box in saved:
+            if box and box.get("class_name") == old:
+                box["class_name"] = new
+        if self._active_class == old:
+            self._active_class = new
+
     @property
     def active_class(self) -> str:
         return self._active_class

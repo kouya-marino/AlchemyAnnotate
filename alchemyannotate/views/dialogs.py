@@ -123,9 +123,12 @@ class AnnotationDetectedDialog(QDialog):
 class ClassSelectDialog(QDialog):
     """Dialog to select an existing class or create a new one when drawing a box."""
 
-    def __init__(self, existing_classes: list[str], default_class: str = "", parent=None) -> None:
+    def __init__(
+        self, existing_classes: list[str], default_class: str = "", parent=None,
+        title: str = "Select Class",
+    ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Select Class")
+        self.setWindowTitle(title)
         self.setMinimumWidth(350)
 
         layout = QVBoxLayout(self)

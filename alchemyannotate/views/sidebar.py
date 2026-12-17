@@ -171,6 +171,13 @@ class ImageSidebar(QWidget):
         self._confidence_check.setChecked(False)
         self.blockSignals(False)
 
+    def rename_class(self, old: str, new: str) -> None:
+        """Keep filtering on a class that got another name."""
+        index = self._class_filter.findData(old)
+        if index > 0:
+            self._class_filter.setItemText(index, new)
+            self._class_filter.setItemData(index, new)
+
     def set_classes(self, names: list[str]) -> None:
         """Update the class filter, keeping the selected class if it still exists."""
         selected = self._class_filter.currentData()

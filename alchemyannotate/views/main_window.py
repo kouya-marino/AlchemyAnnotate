@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from alchemyannotate.views.canvas import AnnotationCanvas
+from alchemyannotate.views.combo import NoWheelComboBox
 from alchemyannotate.views.sidebar import ImageSidebar
 from alchemyannotate.views.class_panel import ClassPanel
 from alchemyannotate.views.box_list_panel import BoxListPanel
@@ -216,7 +217,7 @@ class MainWindow(QMainWindow):
         self._status_bar.addPermanentWidget(self._autosave_label)
 
         # Format combo in status bar
-        self._format_combo = QComboBox()
+        self._format_combo = NoWheelComboBox()
         for fmt in AnnotationFormat:
             self._format_combo.addItem(fmt.value.upper(), fmt.value)
         self._format_combo.currentIndexChanged.connect(self._on_format_changed)
@@ -588,7 +589,7 @@ class MainWindow(QMainWindow):
         <h3>Editing</h3>
         <table>
         <tr><td><b>Delete</b></td><td>Delete selected annotation</td></tr>
-        <tr><td><b>E</b></td><td>Edit class of selected annotation</td></tr>
+        <tr><td><b>E</b></td><td>Edit class of selected annotation (or double-click it)</td></tr>
         <tr><td><b>C</b></td><td>Mark photo as checked and clean (toggle)</td></tr>
         <tr><td><b>V</b></td><td>Approve a draft photo</td></tr>
         <tr><td><b>Ctrl+Z</b></td><td>Undo</td></tr>
@@ -626,6 +627,7 @@ class MainWindow(QMainWindow):
         <li>Click a selected box to drag-move it</li>
         <li>Drag corner/edge handles to resize a box</li>
         <li>Drag polygon vertex handles to reshape</li>
+        <li>Double-click a class to rename it on every photo</li>
         </ul>
         """)
         browser.setOpenExternalLinks(False)

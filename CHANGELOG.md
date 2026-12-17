@@ -4,6 +4,15 @@ All notable changes to AlchemyAnnotate will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Rename a class** with Rename Class, or by double-clicking it. The annotations on every photo follow. If the name is taken, you can merge the two classes
+- Type a new class when changing the class of an annotation, with E, the right-click menu or the Class box
+- Double-click an annotation to change its class
+
+### Fixed
+- Scrolling the mouse wheel over the Class box changed the class of the selected annotation, and over the Format box it started a format switch
+- Clicking a selected annotation without moving it counted as a change. It added an undo step and removed COCO masks that the app can't edit
+
 ## [1.5.0] - 2026-12-17
 
 ### Added

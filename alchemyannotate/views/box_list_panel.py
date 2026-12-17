@@ -8,10 +8,10 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
-    QComboBox,
     QLabel,
 )
 
+from alchemyannotate.views.combo import NoWheelComboBox
 from alchemyannotate.views.header import make_header
 
 
@@ -21,6 +21,7 @@ class BoxListPanel(QWidget):
     box_highlight_requested = Signal(str)  # box_id
     box_delete_requested = Signal(str)     # box_id
     box_class_changed = Signal(str, str)   # box_id, new_class_name
+    new_class_requested = Signal()         # for the selected annotation
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -38,8 +39,8 @@ class BoxListPanel(QWidget):
         # Class edit row
         class_row = QHBoxLayout()
         class_row.addWidget(QLabel("Class:"))
-        self._class_combo = QComboBox()
-        self._class_combo.currentTextChanged.connect(self._on_class_combo_changed)
+        self._class_combo = NoWheelComboBox()
+        self._class_combo.currentIndexChanged.connect(self._on_class_combo_changed)
         class_row.addWidget(self._class_combo, stretch=1)
         layout.addLayout(class_row)
 
@@ -57,7 +58,9 @@ class BoxListPanel(QWidget):
         """Update the class combo box options."""
         self._updating = True
         self._class_combo.clear()
-        self._class_combo.addItems(class_names)
+        for name in class_names:
+            self._class_combo.addItem(name, name)
+        self._class_combo.addItem("New class...", None)
         self._updating = False
         self._show_current()
 
@@ -106,7 +109,7 @@ class BoxListPanel(QWidget):
         box_id = self._current_box_id()
         updating, self._updating = self._updating, True
         self._class_combo.setCurrentIndex(
-            self._class_combo.findText(self._class_of.get(box_id, "")) if box_id else -1
+            self._class_combo.findData(self._class_of.get(box_id, "")) if box_id else -1
         )
         self._updating = updating
         self._class_combo.setEnabled(box_id is not None)
@@ -123,12 +126,16 @@ class BoxListPanel(QWidget):
         if box_id:
             self.box_highlight_requested.emit(box_id)
 
-    def _on_class_combo_changed(self, text: str) -> None:
-        if self._updating or not text:
-            return
+    def _on_class_combo_changed(self, index: int) -> None:
         box_id = self._current_box_id()
-        if box_id:
-            self.box_class_changed.emit(box_id, text)
+        if self._updating or index < 0 or not box_id:
+            return
+        name = self._class_combo.itemData(index)
+        if name is None:
+            self._show_current()  # the class stays until a new one is given
+            self.new_class_requested.emit()
+        else:
+            self.box_class_changed.emit(box_id, name)
 
     def _on_delete_clicked(self) -> None:
         box_id = self._current_box_id()

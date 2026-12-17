@@ -13,7 +13,7 @@ Export your annotations in **YOLO**, **Pascal VOC**, and **COCO** formats with a
 - **Bounding Box Annotation** - Draw, select, edit, and delete bounding boxes directly on images
 - **Multi-Format Export** - Save annotations in YOLO, Pascal VOC (XML), and COCO (JSON) formats
 - **Separate Annotation Folders** - Each format is stored in its own folder (`annotations_yolo/`, `annotations_voc/`, `annotations_coco/`) to prevent overwrites
-- **Class Management** - Create, delete, and assign annotation classes through the UI with automatic color coding
+- **Class Management** - Create, rename, merge, delete, and assign annotation classes through the UI with automatic color coding
 - **Autosave** - Annotations are saved automatically after every change
 - **Format Switching** - Switch between YOLO, VOC, and COCO at any time with automatic conversion of existing annotations
 - **Existing Annotation Detection** - Automatically detects and loads previously saved annotations when opening a folder
@@ -118,7 +118,7 @@ alchemyannotate
 | `Ctrl+Q` | Quit application |
 | `B` | Draw boxes (toggle) |
 | `P` | Draw polygons (toggle): click the points, double-click to close, `Esc` or right-click to cancel |
-| `E` | Change the class of the selected annotation |
+| `E`, or double-click an annotation | Change its class, to an existing or a new one |
 | `Delete` | Delete the selected annotation |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo |
 | `Ctrl+C` / `Ctrl+V` | Copy / paste the selected annotation, also to another image |
@@ -208,6 +208,10 @@ Yes. AlchemyAnnotate will prompt you to export existing annotations to the new f
 ### Can two photos have the same name with a different extension?
 
 Use COCO format for such a folder. YOLO and VOC files are named after the photo without its extension, so `a.jpg` and `a.png` would share one file. AlchemyAnnotate warns you when you open such a folder.
+
+### How do I rename a class?
+
+Double-click it in the class list, or select it and click **Rename Class...**. The annotations on every photo get the new name. If another class already has that name, you can merge the two.
 
 ### What happens when I delete a class?
 

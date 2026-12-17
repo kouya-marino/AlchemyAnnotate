@@ -116,6 +116,7 @@ class AnnotationCanvas(QGraphicsView):
     context_delete_requested = Signal(str)            # box_id
     context_edit_class_requested = Signal(str)        # box_id
     context_copy_requested = Signal(str)              # box_id
+    box_double_clicked = Signal(str)                  # box_id
 
     WHEEL_STEP = 1.15   # one notch of the mouse wheel
     BUTTON_STEP = 1.25  # Zoom In and Zoom Out
@@ -148,6 +149,7 @@ class AnnotationCanvas(QGraphicsView):
         self._moving = False
         self._move_start: QPointF | None = None
         self._move_box_id: str | None = None
+        self._geometry_changed = False  # false for a click that moved nothing
         self._suppress_context_menu = False
 
         # Label items
@@ -449,6 +451,7 @@ class AnnotationCanvas(QGraphicsView):
                 if isinstance(it, _HandleItem):
                     self._active_handle = it
                     self._move_start = scene_pos
+                    self._geometry_changed = False
                     event.accept()
                     return
 
@@ -459,6 +462,7 @@ class AnnotationCanvas(QGraphicsView):
                         # Already selected — start move
                         self._moving = True
                         self._move_start = scene_pos
+                        self._geometry_changed = False
                         self._move_box_id = it.box_id
                     else:
                         # Select it
@@ -503,6 +507,12 @@ class AnnotationCanvas(QGraphicsView):
             self._finish_polygon()
             event.accept()
             return
+        if event.button() == Qt.MouseButton.LeftButton and not self._space_held:
+            for item in self.items(event.position().toPoint()):
+                if isinstance(item, (BoxRectItem, PolygonItem)):
+                    self.box_double_clicked.emit(item.box_id)
+                    event.accept()
+                    return
         super().mouseDoubleClickEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
@@ -531,6 +541,7 @@ class AnnotationCanvas(QGraphicsView):
 
         # Handle resize / vertex drag
         if self._active_handle and self._move_start:
+            self._geometry_changed = self._geometry_changed or scene_pos != self._move_start
             if self._pixmap_item:
                 photo = self._pixmap_item.boundingRect()
                 scene_pos = QPointF(
@@ -578,6 +589,7 @@ class AnnotationCanvas(QGraphicsView):
                 for i in range(polygon.count()):
                     translated.append(polygon.at(i) + delta)
                 item.setPolygon(translated)
+            self._geometry_changed = self._geometry_changed or not delta.isNull()
             # Only as far as it moved, so a box at the edge waits for the cursor to come back
             self._move_start = self._move_start + delta
             self._update_handle_positions()
@@ -621,7 +633,7 @@ class AnnotationCanvas(QGraphicsView):
             # End handle drag (resize or vertex)
             if self._active_handle:
                 box_id = self._active_handle.parent_box_id
-                item = self._box_items.get(box_id)
+                item = self._box_items.get(box_id) if self._geometry_changed else None
                 if isinstance(item, BoxRectItem):
                     self.box_geometry_changed.emit(box_id, item.rect())
                 elif isinstance(item, PolygonItem):
@@ -638,7 +650,7 @@ class AnnotationCanvas(QGraphicsView):
             if self._moving:
                 self._moving = False
                 box_id = self._move_box_id
-                item = self._box_items.get(box_id) if box_id else None
+                item = self._box_items.get(box_id) if box_id and self._geometry_changed else None
                 if isinstance(item, BoxRectItem):
                     self.box_geometry_changed.emit(box_id, item.rect())
                 elif isinstance(item, PolygonItem):

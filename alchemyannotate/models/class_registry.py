@@ -37,6 +37,11 @@ class ClassRegistry:
             self._classes.remove(name)
             del self._colors[name]
 
+    def rename_class(self, old: str, new: str) -> None:
+        """Change a name. The class keeps its place, which is its number in YOLO, and its color."""
+        self._classes[self._classes.index(old)] = new
+        self._colors[new] = self._colors.pop(old)
+
     def get_color(self, name: str) -> QColor:
         return self._colors.get(name, QColor("#cccccc"))
 

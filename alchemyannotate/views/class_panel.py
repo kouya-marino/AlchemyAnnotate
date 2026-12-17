@@ -25,6 +25,7 @@ class ClassPanel(QWidget):
     active_class_changed = Signal(str)
     group_change_requested = Signal(str)  # class name
     invalid_name_entered = Signal(str)
+    rename_requested = Signal(str)  # class name
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -37,6 +38,8 @@ class ClassPanel(QWidget):
 
         self._list = QListWidget()
         self._list.currentItemChanged.connect(self._on_selection_changed)
+        self._list.itemDoubleClicked.connect(lambda _item: self._on_rename_clicked())
+        self._list.setToolTip("Click a class to use it, double-click to rename it")
         layout.addWidget(self._list)
 
         # Add class row
@@ -55,6 +58,12 @@ class ClassPanel(QWidget):
         self._group_btn.setToolTip("Put the selected class in a group, e.g. cat, dog and bird in animal")
         self._group_btn.clicked.connect(self._on_group_clicked)
         layout.addWidget(self._group_btn)
+
+        # Rename button
+        self._rename_btn = QPushButton("Rename Class...")
+        self._rename_btn.setToolTip("Change the name of the selected class on every photo")
+        self._rename_btn.clicked.connect(self._on_rename_clicked)
+        layout.addWidget(self._rename_btn)
 
         # Delete button
         self._delete_btn = QPushButton("Delete Class")
@@ -127,6 +136,11 @@ class ClassPanel(QWidget):
         item = self._list.currentItem()
         if item:
             self.group_change_requested.emit(item.data(Qt.ItemDataRole.UserRole))
+
+    def _on_rename_clicked(self) -> None:
+        item = self._list.currentItem()
+        if item:
+            self.rename_requested.emit(item.data(Qt.ItemDataRole.UserRole))
 
     def _on_delete_clicked(self) -> None:
         item = self._list.currentItem()

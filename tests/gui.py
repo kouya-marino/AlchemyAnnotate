@@ -34,12 +34,13 @@ class Gui:
         self.on_detected = "load"   # load, new or cancel
         self.on_switch = "export"   # export, new or cancel
         self.on_class_in_use = "cancel"  # delete, cancel, or the class to move to
-        self.item_choice = None     # for Edit Class and Set Group
+        self.item_choice = None     # for Set Group
+        self.new_name = None        # for Rename Class
         self.picked_path = str(folder)
         self.dialogs = []
         gui = self
 
-        for kind in ("information", "warning", "critical"):
+        for kind in ("information", "warning", "critical", "question"):
             monkeypatch.setattr(
                 QMessageBox, kind, lambda *a, **k: gui.messages.append((a[1], a[2])) or gui.answer_box
             )
@@ -84,6 +85,8 @@ class Gui:
             "on_switch", {"export": "_radio_export", "new": "_radio_new", "cancel": "_radio_cancel"}))
         monkeypatch.setattr(QInputDialog, "getItem", lambda *a, **k: (
             (gui.item_choice, True) if gui.item_choice is not None else ("", False)))
+        monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: (
+            (gui.new_name, True) if gui.new_name is not None else ("", False)))
         monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: gui.picked_path)
         monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (gui.picked_path, ""))
 
@@ -235,6 +238,12 @@ class Gui:
     def delete_class(self, name):
         self.select_class(name)
         self.window.class_panel._delete_btn.click()
+        self.process()
+
+    def rename_class(self, old, new):
+        self.new_name = new
+        self.select_class(old)
+        self.window.class_panel._rename_btn.click()
         self.process()
 
     def status_message(self):

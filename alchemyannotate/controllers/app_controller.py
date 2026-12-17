@@ -28,7 +28,7 @@ from alchemyannotate.services.io_coco import CocoMetadata
 from alchemyannotate.services.io_router import IORouter
 from alchemyannotate.services.training_export import export_training_data, has_rotation_tag
 from alchemyannotate.services.io_yolo import YoloIO
-from alchemyannotate.utils.class_names import CLASS_NAME_RULE
+from alchemyannotate.utils.class_names import CLASS_NAME_RULE, is_valid_class_name
 from alchemyannotate.utils.constants import (
     ANNOTATION_FOLDER_NAMES,
     AnnotationFormat,
@@ -137,6 +137,7 @@ class AppController:
 
         # After the canvas controller, which selects the annotation
         mw.canvas.context_edit_class_requested.connect(lambda _id: self._on_edit_class_requested())
+        mw.canvas.box_double_clicked.connect(self._on_box_double_clicked)
 
         # Class panel
         mw.class_panel.class_added.connect(self._on_class_added)
@@ -144,6 +145,7 @@ class AppController:
         mw.class_panel.invalid_name_entered.connect(
             lambda _name: mw.show_status_message(CLASS_NAME_RULE)
         )
+        mw.class_panel.rename_requested.connect(self._on_class_rename_requested)
         mw.class_panel.group_change_requested.connect(self._on_group_change_requested)
         mw.class_panel.active_class_changed.connect(self._on_active_class_changed)
 
@@ -151,6 +153,7 @@ class AppController:
         mw.box_list_panel.box_highlight_requested.connect(self._on_box_highlight)
         mw.box_list_panel.box_delete_requested.connect(self._on_box_delete_from_list)
         mw.box_list_panel.box_class_changed.connect(self._on_box_class_changed)
+        mw.box_list_panel.new_class_requested.connect(self._on_edit_class_requested)
 
     # -- Folder open --
 
@@ -864,13 +867,7 @@ class AppController:
         self._update_project_classes()
 
     def _on_class_deleted(self, name: str) -> None:
-        if self._io_router and not self._all_loaded:
-            self._load_all_annotations()  # to find every annotation of this class
-        store = self._annotation_store
-        used = {
-            fname: count for fname in store.all_filenames()
-            if (count := sum(b.class_name == name for b in store.get(fname).objects))
-        }
+        used = self._photos_using(name)
         # Everything that can stand in the way comes before the question
         if self._yolo_labels_folder and not self._save_pending_edits():
             return
@@ -888,6 +885,23 @@ class AppController:
             if dialog.choice == ClassInUseChoice.CANCEL:
                 return
             choice, target = dialog.choice, dialog.target
+        self._remove_class(name, used, choice, target)
+
+    def _photos_using(self, name: str) -> dict[str, int]:
+        """Number of annotations of a class, for each photo that has any."""
+        if self._io_router and not self._all_loaded:
+            self._load_all_annotations()
+        store = self._annotation_store
+        return {
+            fname: count for fname in store.all_filenames()
+            if (count := sum(b.class_name == name for b in store.get(fname).objects))
+        }
+
+    def _remove_class(
+        self, name: str, used: dict[str, int], choice: ClassInUseChoice, target: str
+    ) -> None:
+        """Delete a class after moving or deleting its annotations, or change nothing at all."""
+        store = self._annotation_store
         before = {fname: store.get(fname).boxes for fname in used}
         for fname in used:
             store.get(fname).boxes = [
@@ -952,6 +966,82 @@ class AppController:
             f"\u201c{name}\u201d was not deleted, and no annotation was changed: {error}",
         )
 
+    def _on_class_rename_requested(self, old: str) -> None:
+        new, ok = QInputDialog.getText(
+            self.main_window, "Rename Class",
+            f"New name for \u201c{old}\u201d, on every photo:", text=old,
+        )
+        new = new.strip()
+        if not ok or not new or new == old:
+            return
+        if not is_valid_class_name(new):
+            QMessageBox.warning(self.main_window, "Invalid Name", CLASS_NAME_RULE)
+            return
+        if self._class_registry.has_class(new):
+            self._merge_class(old, new)
+        else:
+            self._rename_class(old, new)
+
+    def _merge_class(self, name: str, target: str) -> None:
+        used = self._photos_using(name)
+        if self._yolo_labels_folder and not self._save_pending_edits():
+            return
+        try:
+            self._check_class_removal(name, used)
+        except (OSError, ValueError) as e:
+            self._warn_class_not_deleted(name, e)
+            return
+        count = sum(used.values())
+        reply = QMessageBox.question(
+            self.main_window, "Merge Classes",
+            f"There is already a class \u201c{target}\u201d. Merge \u201c{name}\u201d into it?\n\n"
+            f"{count} annotation{'' if count == 1 else 's'} on {len(used)} "
+            f"photo{'' if len(used) == 1 else 's'} would become \u201c{target}\u201d. "
+            "This cannot be undone.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            self._remove_class(name, used, ClassInUseChoice.MOVE, target)
+
+    def _rename_class(self, old: str, new: str) -> None:
+        used = self._photos_using(old)
+        classes = [new if c == old else c for c in self._class_registry.classes]
+        folder = self._yolo_labels_folder
+        if folder and (folder / "classes.txt").exists():
+            # The label files hold numbers, so the name is only in this file
+            try:
+                YoloIO.write_classes_txt(classes, folder)
+            except OSError as e:
+                QMessageBox.warning(
+                    self.main_window, "Class Not Renamed",
+                    f"\u201c{old}\u201d was not renamed: {e}",
+                )
+                return
+        self._class_registry.rename_class(old, new)
+        self._canvas_ctrl.rename_class(old, new)
+        self.main_window.sidebar.rename_class(old, new)
+        config = self._project_config
+        if old in config.class_groups:
+            config.class_groups[new] = config.class_groups.pop(old)
+        if config.recently_used_class == old:
+            config.recently_used_class = new
+        if self._io_router:
+            self._io_router.rename_class(old, new)
+        for fname in used:
+            for box in self._annotation_store.get(fname).objects:
+                if box.class_name == old:
+                    box.class_name = new
+            self._annotation_store.mark_dirty(fname)
+        if self._autosave:
+            self._autosave.save_now()
+        self._save_coco_classes()
+        self._update_project_classes()
+        self._refresh_class_panel()
+        self._refresh_box_list()
+        self._refresh_labels()
+        self.main_window.show_status_message(f"Renamed \u201c{old}\u201d to \u201c{new}\u201d")
+
     def _on_group_change_requested(self, name: str) -> None:
         groups = self._project_config.class_groups
         existing = sorted({g for g in groups.values() if g})
@@ -996,80 +1086,57 @@ class AppController:
         if enabled:
             self._canvas_ctrl.set_annotation_mode("polygon")
 
-    def _on_polygon_class_prompt_needed(self, points) -> None:
+    def _ask_for_class(self, default: str, title: str = "Select Class") -> str:
+        """Let the user pick a class or type a new one. Empty if cancelled."""
         from alchemyannotate.views.dialogs import ClassSelectDialog
 
-        active = self._canvas_ctrl._active_class or self._project_config.recently_used_class
-        dialog = ClassSelectDialog(self._class_registry.classes, active, self.main_window)
+        dialog = ClassSelectDialog(
+            self._class_registry.classes, default, self.main_window, title=title
+        )
         if dialog.exec() != ClassSelectDialog.DialogCode.Accepted:
-            return
-
+            return ""
         name = dialog.selected_class
-        if dialog.is_new_class and not self._class_registry.has_class(name):
+        if not self._class_registry.has_class(name):
             self._class_registry.add_class(name)
             self._refresh_class_panel()
             self._update_project_classes()
+        return name
 
-        self._canvas_ctrl.set_active_class(name)
-        self._project_config.recently_used_class = name
-        self.main_window.class_panel.show_active(name)
-        self._canvas_ctrl.create_polygon(points, name)
+    def _ask_for_drawing_class(self) -> str:
+        name = self._ask_for_class(
+            self._canvas_ctrl.active_class or self._project_config.recently_used_class
+        )
+        if name:
+            self._canvas_ctrl.set_active_class(name)
+            self._project_config.recently_used_class = name
+            self.main_window.class_panel.show_active(name)
+        return name
+
+    def _on_polygon_class_prompt_needed(self, points) -> None:
+        name = self._ask_for_drawing_class()
+        if name:
+            self._canvas_ctrl.create_polygon(points, name)
 
     def _on_class_prompt_needed(self, rect) -> None:
-        from PySide6.QtCore import QRectF
-        from alchemyannotate.views.dialogs import ClassSelectDialog
+        rect = QRectF(rect)
+        name = self._ask_for_drawing_class()
+        if name:
+            self._canvas_ctrl.create_box(rect, name)
 
-        active = self._canvas_ctrl._active_class or self._project_config.recently_used_class
-        dialog = ClassSelectDialog(self._class_registry.classes, active, self.main_window)
-        if dialog.exec() != ClassSelectDialog.DialogCode.Accepted:
-            return
-
-        name = dialog.selected_class
-        if not name.strip():
-            self.main_window.show_status_message("Class name cannot be empty")
-            return
-        if dialog.is_new_class and not self._class_registry.has_class(name):
-            self._class_registry.add_class(name)
-            self._refresh_class_panel()
-            self._update_project_classes()
-
-        self._canvas_ctrl.set_active_class(name)
-        self._project_config.recently_used_class = name
-        self.main_window.class_panel.show_active(name)
-        self._canvas_ctrl.create_box(QRectF(rect), name)
+    def _on_box_double_clicked(self, box_id: str) -> None:
+        self._canvas_ctrl.select_box(box_id)
+        self._on_edit_class_requested()
 
     def _on_edit_class_requested(self) -> None:
         box_id = self._canvas_ctrl.selected_box_id
-        if not box_id:
+        ann = self._annotation_store.get(self._canvas_ctrl.current_filename or "")
+        box = next((b for b in ann.boxes if b.id == box_id), None) if ann else None
+        if box is None:
             self.main_window.show_status_message("No annotation selected")
             return
-
-        classes = self._class_registry.classes
-        if not classes:
-            self.main_window.show_status_message("No classes defined")
-            return
-
-        current_class = ""
-        filename = self._nav_ctrl.current_filename
-        if filename:
-            ann = self._annotation_store.get(filename)
-            if ann:
-                for box in ann.boxes:
-                    if box.id == box_id:
-                        current_class = box.class_name
-                        break
-
-        current_idx = classes.index(current_class) if current_class in classes else 0
-        new_class, ok = QInputDialog.getItem(
-            self.main_window,
-            "Edit Class",
-            "Select class for this annotation:",
-            classes,
-            current_idx,
-            False,
-        )
-        if ok and new_class:
-            self._canvas_ctrl.change_box_class(box_id, new_class)
+        name = self._ask_for_class(box.class_name, "Edit Class")
+        if name and (name != box.class_name or box.ignore):
+            self._canvas_ctrl.change_box_class(box_id, name)
 
     # -- Format --
 

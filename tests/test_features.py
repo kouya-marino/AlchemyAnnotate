@@ -4,11 +4,12 @@ import re
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
-from PySide6.QtGui import QDropEvent, QPixmap
+from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
+from PySide6.QtGui import QDropEvent, QPixmap, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QLabel, QTextBrowser
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QTextBrowser
 
+from alchemyannotate.services.io_yolo import YoloIO
 from alchemyannotate.utils.constants import AnnotationFormat
 from alchemyannotate.views.dialogs import TrainingExportDialog
 
@@ -288,6 +289,87 @@ def test_deleting_a_class_in_use_asks(gui, fmt, choice, expected, classes):
         assert gui.status("b.png") == "todo"
 
 
+def test_rename_class_on_every_photo(gui, fmt):
+    _class_used_on_two_photos(gui, fmt)
+    color = gui.app._class_registry.get_color("cat").name()
+    gui.rename_class("cat", "kitten")
+    expected = [["kitten", "dog"], ["kitten"], ["bird"]]
+    assert gui.class_rows() == ["kitten", "dog", "bird"]
+    assert gui.app._class_registry.get_color("kitten").name() == color
+    assert any(r.startswith("kitten: (") for r in gui.list_rows()) or gui.photo == "c.png"
+    for _ in range(2):
+        assert _names(gui) == expected
+        assert gui.class_rows() == ["kitten", "dog", "bird"]
+        gui.start().open()
+    assert gui.project()["class_list"] == ["kitten", "dog", "bird"]
+
+
+def test_rename_by_double_click(gui):
+    gui.open("yolo")
+    gui.new_name = "kitten"
+    rows = gui.window.class_panel._list
+    pos = rows.visualItemRect(rows.item(0)).center()
+    QTest.mouseClick(rows.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+    QTest.mouseDClick(rows.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+    gui.process()
+    assert gui.class_rows() == ["kitten", "dog"]
+
+
+def test_rename_keeps_group_filter_undo_copy_and_coco_fields(gui):
+    (gui.folder / "annotations_coco").mkdir()
+    (gui.folder / "annotations_coco" / "annotations.json").write_text(json.dumps({
+        "images": [{"id": 1, "file_name": "a.png", "width": 400, "height": 300}],
+        "annotations": [{"id": 1, "image_id": 1, "category_id": 1, "bbox": [50, 50, 80, 60], "score": 0.5}],
+        "categories": [{"id": 1, "name": "cat", "supercategory": "animal", "code": 7}],
+    }))
+    gui.open("coco", classes=())
+    chosen = gui.window.sidebar._class_filter
+    chosen.setCurrentIndex(chosen.findData("cat"))
+    gui.click(80, 80)
+    gui.press("Ctrl+C")
+    gui.press("Delete")
+    gui.rename_class("cat", "kitten")
+    gui.press("Ctrl+Z")
+    gui.press("Ctrl+V")
+    gui.save()
+    assert [b[0] for b in gui.summary()] == ["kitten", "kitten"] and gui.class_rows() == ["kitten"]
+    assert chosen.currentData() == "kitten" and gui.project()["class_groups"] == {"kitten": "animal"}
+    data = gui.coco()
+    assert data["categories"] == [{"id": 1, "name": "kitten", "supercategory": "animal", "code": 7}]
+    assert data["annotations"][0]["score"] == 0.5
+
+
+@pytest.mark.parametrize("new", [None, "", "  ", "cat", " cat ", "a/b"])
+def test_rename_to_nothing_the_same_or_an_odd_name_changes_nothing(gui, new):
+    gui.open("yolo")
+    gui.draw("cat", 50, 50, 100, 100)
+    gui.rename_class("cat", new)
+    assert gui.class_rows() == ["cat", "dog"] and gui.summary()[0][0] == "cat"
+    assert bool(gui.messages) is (new == "a/b")
+
+
+def test_rename_to_an_existing_class_asks_to_merge(gui, fmt):
+    _class_used_on_two_photos(gui, fmt).answer_box = QMessageBox.StandardButton.Cancel
+    gui.rename_class("cat", "bird")
+    title, text = gui.messages[-1]
+    assert title == "Merge Classes" and "2 annotations on 2 photos" in text
+    assert _names(gui) == [["cat", "dog"], ["cat"], ["bird"]]
+    gui.answer_box = QMessageBox.StandardButton.Yes
+    gui.rename_class("cat", "bird")
+    for _ in range(2):
+        assert _names(gui) == [["bird", "dog"], ["bird"], ["bird"]]
+        assert gui.class_rows() == ["dog", "bird"]
+        gui.start().open()
+
+
+def test_failed_rename_changes_nothing(gui, monkeypatch):
+    _class_used_on_two_photos(gui, "yolo")
+    monkeypatch.setattr(YoloIO, "write_classes_txt", lambda *a: (_ for _ in ()).throw(OSError("disk full")))
+    gui.rename_class("cat", "kitten")
+    assert gui.messages[-1][0] == "Class Not Renamed"
+    assert gui.class_rows() == ["cat", "dog", "bird"] and _names(gui)[0] == ["cat", "dog"]
+
+
 def test_undo_cannot_bring_back_a_deleted_class(gui):
     gui.open("yolo")
     gui.draw("cat", 50, 50, 100, 100)
@@ -522,7 +604,7 @@ def test_move_polygon_and_its_points(gui):
 
 def test_edit_class_with_e(two_boxes):
     two_boxes.click(80, 80)
-    two_boxes.item_choice = "dog"
+    two_boxes.class_choice = "dog"
     two_boxes.press("E")
     assert [b[0] for b in two_boxes.summary()] == ["dog", "dog"]
 
@@ -530,7 +612,7 @@ def test_edit_class_with_e(two_boxes):
 def test_edit_class_of_the_annotation_selected_in_the_list(two_boxes):
     two_boxes.click(250, 190)
     two_boxes.select_row(0)
-    two_boxes.item_choice = "dog"
+    two_boxes.class_choice = "dog"
     two_boxes.press("E")
     assert [b[0] for b in two_boxes.summary()] == ["dog", "dog"]
 
@@ -550,10 +632,70 @@ def test_change_class_with_the_class_box(two_boxes):
     two_boxes.check_in_sync()
 
 
+@pytest.mark.parametrize("how", ["E", "double-click", "class box"])
+def test_change_class_to_a_new_one(two_boxes, how):
+    two_boxes.class_choice = "red fox"
+    two_boxes.click(80, 80)
+    if how == "E":
+        two_boxes.press("E")
+    elif how == "double-click":
+        two_boxes.double_click(80, 80)
+    else:
+        combo = two_boxes.window.box_list_panel._class_combo
+        combo.setCurrentIndex(combo.count() - 1)
+    assert two_boxes.dialogs[-1].windowTitle() == "Edit Class"
+    assert [b[0] for b in two_boxes.summary()] == ["red fox", "dog"]
+    assert two_boxes.class_rows() == ["cat", "dog", "red fox"]
+    assert two_boxes.window.box_list_panel._class_combo.currentText() == "red fox"
+    two_boxes.check_in_sync()
+    two_boxes.press("Ctrl+Z")
+    assert [b[0] for b in two_boxes.summary()] == ["cat", "dog"]
+
+
+def test_edit_class_starts_at_the_current_class_and_can_be_cancelled(two_boxes):
+    two_boxes.class_choice = None
+    two_boxes.click(250, 190)
+    two_boxes.press("E")
+    assert two_boxes.dialogs[-1]._combo.currentText() == "dog"
+    combo = two_boxes.window.box_list_panel._class_combo
+    combo.setCurrentIndex(combo.count() - 1)
+    assert combo.currentText() == "dog"
+    assert [b[0] for b in two_boxes.summary()] == ["cat", "dog"]
+
+
+def test_mouse_wheel_does_not_change_the_class_or_format(two_boxes):
+    two_boxes.click(80, 80)
+    for combo in (two_boxes.window.box_list_panel._class_combo, two_boxes.window._format_combo):
+        pos = QPointF(10, 10)
+        for step in (120, -120, -120):
+            QApplication.sendEvent(combo, QWheelEvent(
+                pos, QPointF(combo.mapToGlobal(pos)), QPoint(), QPoint(0, step), Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+    assert [b[0] for b in two_boxes.summary()] == ["cat", "dog"]
+    assert two_boxes.window._format_combo.currentData() == "yolo"
+
+
+def test_clicking_a_box_is_not_a_change(gui):
+    """It must not add an undo step, or drop a mask the app can't edit."""
+    mask = {"size": [300, 400], "counts": "abc"}
+    (gui.folder / "annotations_coco").mkdir()
+    (gui.folder / "annotations_coco" / "annotations.json").write_text(json.dumps({
+        "images": [{"id": 1, "file_name": "a.png", "width": 400, "height": 300}],
+        "annotations": [{"id": 1, "image_id": 1, "category_id": 1, "bbox": [50, 50, 80, 60], "segmentation": mask}],
+        "categories": [{"id": 1, "name": "cat"}],
+    }))
+    gui.open("coco", classes=())
+    for _ in range(3):
+        gui.click(80, 80)
+    gui.click(50, 50)  # a handle
+    assert gui.boxes()[0].extra["segmentation"] == mask
+    assert not gui.app._canvas_ctrl.can_undo
+
+
 # -- Right-click menu --
 
 def test_context_menu(two_boxes):
-    two_boxes.item_choice = "dog"
+    two_boxes.class_choice = "dog"
     two_boxes.right_click_menu(80, 80, "Edit Class")
     assert [b[0] for b in two_boxes.summary()] == ["dog", "dog"]
     two_boxes.right_click_menu(80, 80, "Copy Annotation")
@@ -603,7 +745,7 @@ def test_undo_and_redo_every_kind_of_change(two_boxes):
     two_boxes.click(80, 80)
     two_boxes.drag(80, 80, 110, 100)
     states.append(two_boxes.summary())
-    two_boxes.item_choice = "dog"
+    two_boxes.class_choice = "dog"
     two_boxes.press("E")
     states.append(two_boxes.summary())
     two_boxes.press("Ctrl+C")
@@ -647,7 +789,7 @@ def test_giving_an_ignore_region_a_class_updates_the_status(gui, how):
     gui.press("I")
     gui.drag(50, 50, 120, 120)
     if how == "E":
-        gui.item_choice = "dog"
+        gui.class_choice = "dog"
         gui.press("E")
     else:
         gui.window.box_list_panel._class_combo.setCurrentText("dog")
@@ -925,7 +1067,7 @@ def test_colors_on_screen(gui):
     assert is_close(gui.color_at(boxes[0][1], 100), cat)
     assert not is_close(gui.color_at(250, 100), "#ffffff", 10)  # the selected box is tinted
     assert is_close(gui.color_at(100, 100), "#ffffff", 5)
-    gui.item_choice = "cat"
+    gui.class_choice = "cat"
     gui.press("E")
     gui.click(100, 100)
     assert is_close(gui.color_at(boxes[1][1], 100), cat) and not is_close(cat, dog)
