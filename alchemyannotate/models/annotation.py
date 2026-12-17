@@ -23,6 +23,8 @@ class BoundingBox:
     ignore: bool = False
     # Fields from the source file that the app does not use itself (confidence, notes, ...)
     extra: dict = field(default_factory=dict)
+    # Number in the COCO file. None until the annotation is first saved there
+    coco_id: int | None = None
 
     def drop_source_mask(self) -> None:
         """Forget a mask kept from the source file, once the box no longer matches it."""
@@ -71,6 +73,8 @@ class BoundingBox:
             d["points"] = self.points
         if self.ignore:
             d["ignore"] = True
+        if self.coco_id is not None:
+            d["coco_id"] = self.coco_id
         if self.extra:
             d["extra"] = deepcopy(self.extra)
         return d
@@ -88,6 +92,7 @@ class BoundingBox:
             points=d.get("points", []),
             ignore=bool(d.get("ignore", False)),
             extra=deepcopy(d.get("extra", {})),
+            coco_id=d.get("coco_id"),
         )
         return box
 
@@ -107,6 +112,7 @@ class ImageAnnotation:
     # The photo was already listed in the annotation files on disk
     in_source: bool = False
     extra: dict = field(default_factory=dict)
+    coco_id: int | None = None  # number in the COCO file
 
     @property
     def objects(self) -> list[BoundingBox]:

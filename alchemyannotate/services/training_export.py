@@ -6,13 +6,14 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QImage, QImageIOHandler, QImageReader, QImageWriter, QPainter, QPolygonF
+from PySide6.QtGui import QColor, QImage, QImageReader, QImageWriter, QPainter, QPolygonF
 
 from alchemyannotate.models.annotation import BoundingBox, ImageAnnotation
 from alchemyannotate.services.io_coco import CocoIO, CocoMetadata
 from alchemyannotate.services.io_voc import VocIO
 from alchemyannotate.services.io_yolo import YoloIO
 from alchemyannotate.utils.constants import AnnotationFormat, ReviewStatus
+from alchemyannotate.utils.rotation import has_rotation_tag
 
 _FILL = QColor(128, 128, 128)
 _UNFINISHED = (ReviewStatus.TODO, ReviewStatus.DRAFT)
@@ -48,19 +49,10 @@ def _new_folder(parent: Path, options: ExportOptions) -> Path:
             number += 1
 
 
-def has_rotation_tag(photo: Path) -> bool:
-    """Whether other tools turn or flip this photo. Annotations refer to the stored pixels."""
-    return _is_rotated(QImageReader(str(photo)))
-
-
-def _is_rotated(reader: QImageReader) -> bool:
-    return reader.transformation() != QImageIOHandler.Transformation.TransformationNone
-
-
 def _write_photo(source: Path, target: Path, regions: list[BoundingBox]) -> bool:
     """Copy a photo, painting over its ignore regions."""
     reader = QImageReader(str(source))
-    if not regions and not _is_rotated(reader):
+    if not regions and not has_rotation_tag(source):
         shutil.copyfile(source, target)
         return True
 
@@ -151,7 +143,8 @@ def export_training_data(
             CocoIO.write_all(
                 selected, folder / "annotations.json", labels,
                 # Category details describe subclasses, so they don't fit groups
-                CocoMetadata(metadata.top_level) if options.use_groups else metadata,
+                # Without the category ids: trainers like to see 1, 2, 3 in the order of the classes
+                CocoMetadata(metadata.top_level, {} if options.use_groups else metadata.categories),
                 None if options.use_groups else class_groups,
                 ignore_for_every_class=True,
             )

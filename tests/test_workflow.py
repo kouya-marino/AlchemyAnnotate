@@ -52,8 +52,8 @@ def do_import(monkeypatch, tmp_path):
         seen = {}
 
         class Dialog(ImportDialog):
-            def __init__(self, summary, is_predictions, conflict_count, parent=None):
-                super().__init__(summary, is_predictions, conflict_count, parent)
+            def __init__(self, summary, is_predictions, conflict_count, parent=None, **kwargs):
+                super().__init__(summary, is_predictions, conflict_count, parent, **kwargs)
                 seen.update(summary="\n".join(summary), conflicts=conflict_count)
                 if predictions is not None:
                     self._predictions.setChecked(predictions)

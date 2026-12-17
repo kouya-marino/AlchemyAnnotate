@@ -23,10 +23,11 @@ from alchemyannotate.services.importer import (
     match_photos,
     read_coco_file,
     read_yolo_folder,
+    turn_to_stored,
 )
 from alchemyannotate.services.io_coco import CocoMetadata
 from alchemyannotate.services.io_router import IORouter
-from alchemyannotate.services.training_export import export_training_data, has_rotation_tag
+from alchemyannotate.services.training_export import export_training_data
 from alchemyannotate.services.io_yolo import YoloIO
 from alchemyannotate.utils.class_names import CLASS_NAME_RULE, is_valid_class_name
 from alchemyannotate.utils.constants import (
@@ -35,6 +36,7 @@ from alchemyannotate.utils.constants import (
     ReviewStatus,
 )
 from alchemyannotate.utils.files import back_up
+from alchemyannotate.utils.rotation import has_rotation_tag, rotation_of
 from alchemyannotate.views.dialogs import (
     AnnotationDetectedChoice,
     AnnotationDetectedDialog,
@@ -44,6 +46,7 @@ from alchemyannotate.views.dialogs import (
     FormatSwitchDialog,
     ImportConflict,
     ImportDialog,
+    ImportRotation,
     TrainingExportDialog,
 )
 from alchemyannotate.views.main_window import MainWindow
@@ -638,8 +641,14 @@ class AppController:
         return True
 
     def _import(self, data: ImportedData, source: str, note: str = "") -> None:
-        result = match_photos(data, self._image_loader.image_list, self._image_loader.get_image_size)
+        photo_folder = self._image_loader.folder
+        result = match_photos(
+            data, self._image_loader.image_list, self._image_loader.get_image_size,
+            lambda name: rotation_of(photo_folder / name),
+        )
         with_objects = {f: a for f, a in result.matched.items() if a.objects}
+        # Only photos with something on them can end up with misplaced annotations
+        tagged = {f: r for f, r in result.tagged.items() if result.matched[f].boxes}
         summary = [
             f"{source}: {sum(len(a.objects) for a in with_objects.values())} annotations "
             f"on {len(with_objects)} of your photos."
@@ -650,6 +659,7 @@ class AppController:
             (result.not_in_folder, "not in this folder"),
             (result.wrong_size, "a different size in the file, so boxes would be misplaced"),
             (result.ambiguous, "the same name as another photo in the file"),
+            (result.unclear, "a rotation tag, and the file is not clear about which way they are turned"),
         ):
             if names:
                 shown = ", ".join(names[:3]) + (", ..." if len(names) > 3 else "")
@@ -663,10 +673,25 @@ class AppController:
             QMessageBox.warning(self.main_window, "Nothing to Import", "\n".join(summary))
             return
 
+        if tagged and result.fits_turned_photos:
+            summary.append(
+                f"{len(tagged)} with a rotation tag: the labels were made on the turned photos, "
+                "and will be turned to fit."
+            )
         conflicts = {f for f in with_objects if self._has_own_work(f)}
-        dialog = ImportDialog(summary, data.has_confidence, len(conflicts), self.main_window)
+        dialog = ImportDialog(
+            summary, data.has_confidence, len(conflicts), self.main_window,
+            tagged_count=len(tagged) if result.fits_turned_photos is None else 0,
+        )
         if dialog.exec() != ImportDialog.DialogCode.Accepted:
             return
+        turn = result.fits_turned_photos or dialog.rotation == ImportRotation.TURNED
+        not_turned = []
+        for fname, rotation in tagged.items():
+            if turn and not turn_to_stored(result.matched[fname], rotation, data.relative):
+                not_turned.append(fname)
+            if fname in not_turned or (not turn and dialog.rotation == ImportRotation.SKIP):
+                del result.matched[fname]
 
         predictions = dialog.is_predictions
         if not predictions:
@@ -688,6 +713,12 @@ class AppController:
         if current:
             self._on_image_changed(current)
         self.main_window.show_status_message(f"Imported {count} photos", 6000)
+        if not_turned:
+            QMessageBox.warning(
+                self.main_window, "Some Photos Were Skipped",
+                "These photos have a rotation tag, and masks that can't be turned: "
+                + ", ".join(not_turned[:10]) + (", ..." if len(not_turned) > 10 else ""),
+            )
 
     def _has_own_work(self, fname: str) -> bool:
         ann = self._annotation_store.get(fname)
@@ -922,6 +953,8 @@ class AppController:
 
         self._canvas_ctrl.forget_class(name)
         self._class_registry.remove_class(name)
+        if self._io_router:
+            self._io_router.remove_class(name)
         self._project_config.class_groups.pop(name, None)
         if self._project_config.recently_used_class == name:
             self._project_config.recently_used_class = ""

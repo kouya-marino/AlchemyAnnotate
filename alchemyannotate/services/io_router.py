@@ -50,9 +50,14 @@ class IORouter:
         return self._coco_metadata or CocoMetadata()
 
     def rename_class(self, old: str, new: str) -> None:
-        """Keep the extra fields of a COCO category under its new name."""
-        if self._coco_metadata and old in self._coco_metadata.categories:
-            self._coco_metadata.categories[new] = self._coco_metadata.categories.pop(old)
+        """Keep the id and extra fields of a COCO category under its new name."""
+        for fields in (self.coco_metadata.categories, self.coco_metadata.category_ids):
+            if old in fields:
+                fields[new] = fields.pop(old)
+
+    def remove_class(self, name: str) -> None:
+        self.coco_metadata.categories.pop(name, None)
+        self.coco_metadata.category_ids.pop(name, None)
 
     def forget_coco_metadata(self) -> None:
         self._coco_metadata = None

@@ -4,6 +4,16 @@ All notable changes to AlchemyAnnotate will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- Importing labels made elsewhere now handles photos with a rotation tag, as phones often add. If the labels were made on the turned photos, they are turned to fit. The app finds out from the file, or asks
+
+### Changed
+- Photos, annotations and classes in a COCO file keep their ids when you save. New ones get the next free number
+
+### Fixed
+- Labels made elsewhere were imported in the wrong place on photos that are stored upside down or mirrored, and in YOLO format also on photos stored on their side
+- COCO files where photos on their side have the turned size were skipped on import
+
 ## [1.6.0] - 2026-12-17
 
 ### Added

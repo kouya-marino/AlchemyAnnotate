@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -30,6 +31,22 @@ class CocoMetadata:
 
     top_level: dict = field(default_factory=dict)                # info, licenses, ...
     categories: dict[str, dict] = field(default_factory=dict)    # class name -> supercategory, ...
+    category_ids: dict[str, int] = field(default_factory=dict)   # class name -> number in the file
+
+
+class _Numbers:
+    """Gives out ids: the one from the file if there is one, or else the next free number."""
+
+    def __init__(self, existing: Iterable[int | None]) -> None:
+        self._taken: set = set()
+        self._next = max((i for i in existing if isinstance(i, int)), default=0) + 1
+
+    def get(self, wanted: int | None) -> int:
+        if wanted is None or wanted in self._taken:  # new, or used twice in a broken file
+            wanted = self._next
+            self._next += 1
+        self._taken.add(wanted)
+        return wanted
 
 
 class CocoIO:
@@ -43,11 +60,13 @@ class CocoIO:
 
     @staticmethod
     def parse_metadata(data: dict) -> CocoMetadata:
+        categories = data.get("categories", [])
         return CocoMetadata(
             top_level=_extras(data, _TOP_KEYS),
             categories={
-                cat["name"]: _extras(cat, _CATEGORY_KEYS) for cat in data.get("categories", [])
+                cat["name"]: _extras(cat, _CATEGORY_KEYS) for cat in categories
             },
+            category_ids={cat["name"]: cat["id"] for cat in categories},
         )
 
     @staticmethod
@@ -75,6 +94,7 @@ class CocoIO:
                 "height": img.get("height", 0),
                 "status": img.get(STATUS_KEY),
                 "extra": _extras(img, _IMAGE_KEYS),
+                "id": img["id"],
             }
 
         # Build annotations per image
@@ -88,6 +108,7 @@ class CocoIO:
                 checked_clean=img_info["status"] == ReviewStatus.CLEAN.value,
                 draft=img_info["status"] == ReviewStatus.DRAFT.value,
                 extra=img_info["extra"],
+                coco_id=img_info["id"],
             )
 
         for ann in data.get("annotations", []):
@@ -118,6 +139,7 @@ class CocoIO:
                         points=points,
                         ignore=ignore,
                         extra=extra,
+                        coco_id=ann.get("id"),
                     ))
                     continue
 
@@ -134,6 +156,7 @@ class CocoIO:
                 annotation_type="bbox",
                 ignore=ignore,
                 extra=extra,
+                coco_id=ann.get("id"),
             ))
 
         for annotation in result.values():
@@ -160,6 +183,9 @@ class CocoIO:
 
         class_groups become supercategories. COCO evaluation applies a crowd region only to
         its own class, so ignore_for_every_class writes each ignore region once per class.
+
+        Ids stay as they were read. New ones are noted in annotations and metadata, so they stay
+        the same from then on.
         """
         metadata = metadata or CocoMetadata()
         class_groups = class_groups or {}
@@ -174,18 +200,23 @@ class CocoIO:
             return entry
 
         # Build categories
-        categories = []
-        for i, name in enumerate(class_list):
-            categories.append(category(i + 1, name))
-
-        class_to_id = {name: i + 1 for i, name in enumerate(class_list)}
+        used = [b.class_name for _, a in sorted(annotations.items()) for b in a.objects]
+        numbers = _Numbers(metadata.category_ids.values())
+        class_to_id = {
+            name: numbers.get(metadata.category_ids.get(name))
+            for name in dict.fromkeys([*class_list, *used])
+        }
+        metadata.category_ids.update(class_to_id)
+        categories = [category(cat_id, name) for name, cat_id in class_to_id.items()]
 
         # Build images and annotations
         images = []
         coco_anns = []
-        ann_id = 1
+        image_numbers = _Numbers(a.coco_id for a in annotations.values())
+        box_numbers = _Numbers(b.coco_id for a in annotations.values() for b in a.boxes)
 
-        for img_id, (fname, annotation) in enumerate(sorted(annotations.items()), start=1):
+        for fname, annotation in sorted(annotations.items()):
+            img_id = annotation.coco_id = image_numbers.get(annotation.coco_id)
             images.append({
                 "id": img_id,
                 "file_name": fname,
@@ -195,20 +226,18 @@ class CocoIO:
                 **annotation.extra,
             })
 
-            entries = [(box, class_to_id.get(box.class_name, 0)) for box in annotation.objects]
+            entries = [(box, class_to_id[box.class_name]) for box in annotation.objects]
             for region in annotation.ignore_regions:
                 # The format demands a class, so borrow an existing one instead of adding one
                 ids = list(class_to_id.values()) or [0]
                 entries += [(region, i) for i in (ids if ignore_for_every_class else ids[:1])]
 
-            for box, cat_id in entries:
-                if cat_id == 0 and not box.ignore:
-                    cat_id = class_to_id.get(box.class_name, 0)
-                if cat_id == 0 and not box.ignore:
-                    new_id = len(categories) + 1
-                    categories.append(category(new_id, box.class_name))
-                    class_to_id[box.class_name] = new_id
-                    cat_id = new_id
+            for number, (box, cat_id) in enumerate(entries):
+                # An ignore region written for several classes needs an id for each of them
+                repeated = number > 0 and entries[number - 1][0] is box
+                ann_id = box_numbers.get(None if repeated else box.coco_id)
+                if not repeated:
+                    box.coco_id = ann_id
 
                 w = box.xmax - box.xmin
                 h = box.ymax - box.ymin
@@ -236,7 +265,6 @@ class CocoIO:
                     coco_ann["iscrowd"] = 1
                     coco_ann[IGNORE_KEY] = True
                 coco_anns.append(coco_ann)
-                ann_id += 1
 
         coco_data = {
             **metadata.top_level,

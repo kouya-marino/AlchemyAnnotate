@@ -256,6 +256,8 @@ Select a class, click **Set Group...** and enter a group such as `animal`. Then 
 
 Phones often store a photo sideways with a tag that tells other programs to turn it. AlchemyAnnotate shows and annotates the photo as stored, but training tools turn it, so the annotations would no longer fit. `File > Export Training Data` counts these photos and copies the photos without the tag by default. Train on the copies in the `images` folder of the export.
 
+When you import labels made in another program for such photos, AlchemyAnnotate turns them to fit. It finds out from the file which way the labels were made, or asks you if the file doesn't tell.
+
 ### How do ignore regions affect training?
 
 In COCO they are written as `iscrowd`. COCO evaluation skips them, but some trainers, including Detectron2, treat the area as background. To hide an area completely, export training data with **Copy the photos, with ignore regions painted over in grey**.

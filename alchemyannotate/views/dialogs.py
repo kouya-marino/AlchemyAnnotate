@@ -262,6 +262,12 @@ class ImportConflict(Enum):
     REPLACE = "replace"
 
 
+class ImportRotation(Enum):
+    STORED = "stored"
+    TURNED = "turned"
+    SKIP = "skip"
+
+
 class ImportDialog(QDialog):
     """Shows what an import will do and asks how to handle photos that have annotations."""
 
@@ -271,6 +277,7 @@ class ImportDialog(QDialog):
         is_predictions: bool,
         conflict_count: int,
         parent=None,
+        tagged_count: int = 0,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Import Annotations")
@@ -314,6 +321,26 @@ class ImportDialog(QDialog):
                 self._group.addButton(radio)
                 layout.addWidget(radio)
 
+        self._rotation_group = QButtonGroup(self)
+        if tagged_count:
+            photos = "1 photo has" if tagged_count == 1 else f"{tagged_count} photos have"
+            label = QLabel(
+                f"{photos} a rotation tag, as phones often add: most programs turn them, but "
+                "this one shows them as stored. Where were these labels made?"
+            )
+            label.setWordWrap(True)
+            layout.addWidget(label)
+            for choice, text in (
+                (ImportRotation.TURNED, "In a program that turns them: turn the labels to fit"),
+                (ImportRotation.STORED, "On the photos as stored: use the labels as they are"),
+                (ImportRotation.SKIP, "I don't know: skip these photos"),
+            ):
+                radio = QRadioButton(text)
+                radio.setProperty("choice", choice.value)
+                radio.setChecked(choice == ImportRotation.SKIP)
+                self._rotation_group.addButton(radio)
+                layout.addWidget(radio)
+
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
         buttons.addButton("Import", QDialogButtonBox.ButtonRole.AcceptRole)
         buttons.accepted.connect(self.accept)
@@ -323,6 +350,11 @@ class ImportDialog(QDialog):
     @property
     def is_predictions(self) -> bool:
         return self._predictions.isChecked()
+
+    @property
+    def rotation(self) -> ImportRotation:
+        button = self._rotation_group.checkedButton()
+        return ImportRotation(button.property("choice")) if button else ImportRotation.STORED
 
     @property
     def conflict(self) -> ImportConflict:

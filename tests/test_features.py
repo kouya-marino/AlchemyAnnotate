@@ -1,17 +1,19 @@
 """Every documented feature, used the way a person would: what should happen, and does it?"""
 import json
 import re
+import struct
 from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
-from PySide6.QtGui import QDropEvent, QPixmap, QWheelEvent
+from PySide6.QtGui import QColor, QDropEvent, QImage, QImageReader, QPainter, QPixmap, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QTextBrowser
 
 from alchemyannotate.services.io_yolo import YoloIO
+from alchemyannotate.services.training_export import ExportOptions, export_training_data
 from alchemyannotate.utils.constants import AnnotationFormat
-from alchemyannotate.views.dialogs import TrainingExportDialog
+from alchemyannotate.views.dialogs import ImportDialog, TrainingExportDialog
 
 from tests.gui import Gui, add_photos, is_close
 
@@ -1074,7 +1076,6 @@ def test_colors_on_screen(gui):
 
 
 def test_overview_shows_the_photo_and_the_zoomed_part(gui):
-    from PySide6.QtGui import QColor, QPainter
     picture = QPixmap(400, 300)
     picture.fill(QColor("white"))
     painter = QPainter(picture)
@@ -1092,6 +1093,231 @@ def test_overview_shows_the_photo_and_the_zoomed_part(gui):
     marker = overview.marker_rect()
     edge = image.pixelColor(round(marker.left()), round(marker.center().y()))
     assert edge.red() > 180 and edge.green() > 160 and edge.blue() < 120
+
+
+# -- COCO ids --
+
+def _coco_with_ids(gui):
+    (gui.folder / "annotations_coco").mkdir()
+    (gui.folder / "annotations_coco" / "annotations.json").write_text(json.dumps({
+        "images": [
+            {"id": 70, "file_name": "c.png", "width": 400, "height": 300},
+            {"id": 12, "file_name": "b.png", "width": 400, "height": 300},
+        ],
+        "annotations": [
+            {"id": 900, "image_id": 70, "category_id": 8, "bbox": [10, 10, 50, 50]},
+            {"id": 31, "image_id": 12, "category_id": 0, "bbox": [20, 20, 50, 50]},
+            {"id": 32, "image_id": 12, "category_id": 8, "bbox": [90, 90, 50, 50]},
+        ],
+        "categories": [{"id": 8, "name": "cat"}, {"id": 0, "name": "dog"}],
+    }))
+    return gui.open("coco", classes=())
+
+
+def _ids(gui):
+    data = gui.coco()
+    photos = {i["id"]: i["file_name"] for i in data["images"]}
+    names = {c["id"]: c["name"] for c in data["categories"]}
+    found = {a["id"]: (photos[a["image_id"]], names[a["category_id"]]) for a in data["annotations"]}
+    assert len(found) == len(data["annotations"]) and len(photos) == len(data["images"])
+    return photos, names, found
+
+
+def test_coco_ids_stay_the_same(gui):
+    """Other tools and prediction files refer to these numbers."""
+    _coco_with_ids(gui)
+    gui.go("a.png")
+    gui.draw("bird", 50, 50, 100, 100)
+    gui.save()
+    photos = {70: "c.png", 12: "b.png", 71: "a.png"}
+    names = {8: "cat", 0: "dog", 9: "bird"}
+    found = {900: ("c.png", "cat"), 31: ("b.png", "dog"), 32: ("b.png", "cat"), 901: ("a.png", "bird")}
+    assert _ids(gui) == (photos, names, found)
+
+    gui.start().open()
+    gui.go("b.png")
+    gui.click(40, 40)
+    gui.press("Delete")
+    gui.rename_class("cat", "kitten")
+    gui.save()
+    del found[31]
+    names[8] = "kitten"
+    assert _ids(gui) == (photos, names, {i: (p, c.replace("cat", "kitten")) for i, (p, c) in found.items()})
+    gui.press("Ctrl+Z")
+    gui.save()
+    assert _ids(gui)[2][31] == ("b.png", "dog")
+
+
+def test_pasted_and_imported_annotations_get_their_own_ids(gui, monkeypatch):
+    _coco_with_ids(gui)
+    gui.go("c.png")
+    gui.click(30, 30)
+    gui.press("Ctrl+C")
+    gui.press("Ctrl+V")
+    other = gui.folder / "other.json"
+    other.write_text(json.dumps({
+        "images": [{"id": 70, "file_name": "a.png", "width": 400, "height": 300}],
+        "annotations": [{"id": 900, "image_id": 70, "category_id": 8, "bbox": [10, 10, 50, 50], "score": 0.5}],
+        "categories": [{"id": 8, "name": "dog"}],
+    }))
+    monkeypatch.setattr(ImportDialog, "exec", lambda d: ImportDialog.DialogCode.Accepted)
+    gui.picked_path = str(other)
+    gui.press("Ctrl+I")
+    gui.save()
+    photos, names, found = _ids(gui)
+    assert photos == {70: "c.png", 12: "b.png", 71: "a.png"} and names == {8: "cat", 0: "dog"}
+    assert found[900] == ("c.png", "cat") and len(found) == 5
+    assert ("a.png", "dog") in found.values()
+
+
+def test_training_export_leaves_the_working_ids_alone(gui):
+    _coco_with_ids(gui)
+    gui.save()
+    before = [(b.coco_id, b.class_name) for n in ("b.png", "c.png") for b in gui.boxes(n)]
+    result = export_training_data(
+        gui.app._annotation_store.annotations_to_save(), gui.app._image_loader.image_list, gui.folder,
+        gui.folder / "out", ["cat", "dog"], {}, ExportOptions(), gui.app._io_router.coco_metadata)
+    data = json.loads((result.folder / "annotations.json").read_text())
+    assert [(c["id"], c["name"]) for c in data["categories"]] == [(1, "cat"), (2, "dog")]
+    assert {i["id"] for i in data["images"]} == {70, 12}
+    assert [(b.coco_id, b.class_name) for n in ("b.png", "c.png") for b in gui.boxes(n)] == before
+    assert gui.app._io_router.coco_metadata.category_ids == {"cat": 8, "dog": 0}
+
+
+# -- Importing labels for photos with a rotation tag --
+
+STORED = (30, 20, 110, 60)  # the red area, in stored pixels of a 400 x 300 photo
+
+
+def _tagged_photo(path, orientation):
+    """A photo with a red area and a rotation tag. Returns the size and area on the turned photo."""
+    image = QImage(400, 300, QImage.Format.Format_RGB32)
+    image.fill(QColor("white"))
+    painter = QPainter(image)
+    painter.fillRect(STORED[0], STORED[1], STORED[2] - STORED[0], STORED[3] - STORED[1], QColor("red"))
+    painter.end()
+    image.save(str(path), quality=100)
+    entry = struct.pack("<HHIHH", 0x112, 3, 1, orientation, 0)
+    exif = b"Exif\0\0II*\0\x08\0\0\0" + struct.pack("<H", 1) + entry + b"\0" * 4
+    data = path.read_bytes()
+    path.write_bytes(data[:2] + b"\xff\xe1" + struct.pack(">H", len(exif) + 2) + exif + data[2:])
+
+    reader = QImageReader(str(path))
+    reader.setAutoTransform(True)  # what other programs show
+    turned = reader.read()
+    red = [(x, y) for x in range(0, turned.width()) for y in range(0, turned.height())
+           if turned.pixelColor(x, y).green() < 120]
+    xs, ys = [p[0] for p in red], [p[1] for p in red]
+    return (turned.width(), turned.height()), (min(xs), min(ys), max(xs) + 1, max(ys) + 1)
+
+
+def _import(gui, monkeypatch, path, answer=None, yolo=False):
+    """Import a file. Returns the dialog."""
+    shown = []
+
+    def run(dialog):
+        shown.append(dialog)
+        for button in dialog._rotation_group.buttons():
+            if answer:
+                button.setChecked(button.property("choice") == answer)
+        return ImportDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ImportDialog, "exec", run)
+    gui.picked_path = str(path)
+    gui.menu("Import YOLO Labels Folder..." if yolo else "Import COCO File...")
+    return shown[0] if shown else None
+
+
+def _labels(path, photos, **extra):
+    """A COCO file. photos: {name: (size, box)}"""
+    path.write_text(json.dumps({
+        "images": [{"id": i, "file_name": n, "width": s[0], "height": s[1]} for i, (n, (s, _)) in enumerate(photos.items())],
+        "annotations": [
+            {"id": i, "image_id": i, "category_id": 1, "bbox": [b[0], b[1], b[2] - b[0], b[3] - b[1]],
+             "segmentation": [[b[0], b[1], b[2], b[1], b[2], b[3]]]}
+            for i, (_, (_, b)) in enumerate(photos.items())
+        ],
+        "categories": [{"id": 1, "name": "cat"}], **extra,
+    }))
+    return path
+
+
+@pytest.mark.parametrize("orientation", range(2, 9))
+@pytest.mark.parametrize("yolo", [False, True])
+def test_labels_made_on_the_turned_photo_are_turned_to_fit(gui, monkeypatch, orientation, yolo):
+    size, area = _tagged_photo(gui.folder / "r.jpg", orientation)
+    gui.open("coco")
+    if yolo:
+        labels = gui.folder / "labels"
+        labels.mkdir()
+        cx, cy = (area[0] + area[2]) / 2 / size[0], (area[1] + area[3]) / 2 / size[1]
+        (labels / "r.txt").write_text(f"0 {cx} {cy} {(area[2] - area[0]) / size[0]} {(area[3] - area[1]) / size[1]}\n")
+        (labels / "classes.txt").write_text("cat\n")
+        dialog = _import(gui, monkeypatch, labels, "turned", yolo=True)
+    else:
+        dialog = _import(gui, monkeypatch, _labels(gui.folder / "x.json", {"r.jpg": (size, area)}), "turned")
+    # The size in a COCO file gives photos on their side away, so nothing needs to be asked
+    assert bool(dialog._rotation_group.buttons()) is (yolo or orientation < 5)
+    (found,) = gui.summary("r.jpg")
+    assert all(abs(a - b) <= 2 for a, b in zip(found[1:], STORED)), found
+    box = gui.boxes("r.jpg")[0]
+    assert all(STORED[0] - 2 <= x <= STORED[2] + 2 and STORED[1] - 2 <= y <= STORED[3] + 2 for x, y in box.points)
+
+
+@pytest.mark.parametrize("answer, expected", [("stored", 1), ("skip", 0), (None, 0)])
+def test_upside_down_photo_asks_and_skips_by_default(gui, monkeypatch, answer, expected):
+    _tagged_photo(gui.folder / "r.jpg", 3)
+    gui.open("coco")
+    path = _labels(gui.folder / "x.json", {"r.jpg": ((400, 300), STORED), "a.png": ((400, 300), STORED)})
+    dialog = _import(gui, monkeypatch, path, answer)
+    assert "1 photo has a rotation tag" in " ".join(label.text() for label in dialog.findChildren(QLabel))
+    assert len(gui.boxes("r.jpg")) == expected and len(gui.boxes("a.png")) == 1
+    if expected:
+        assert gui.summary("r.jpg")[0][1:] == STORED
+
+
+@pytest.mark.parametrize("why", ["AlchemyDetect", "AlchemyAnnotate", "a photo on its side"])
+def test_labels_made_on_stored_photos_are_used_as_they_are(gui, monkeypatch, why):
+    _tagged_photo(gui.folder / "r.jpg", 3)
+    _tagged_photo(gui.folder / "s.jpg", 6)
+    gui.open("coco")
+    photos, extra = {"r.jpg": ((400, 300), STORED)}, {}
+    if why == "AlchemyDetect":
+        extra = {"info": {"description": "AlchemyDetect predictions"}}
+    elif why == "a photo on its side":
+        photos["s.jpg"] = ((400, 300), STORED)
+    path = _labels(gui.folder / "x.json", photos, **extra)
+    if why == "AlchemyAnnotate":
+        data = json.loads(path.read_text())
+        data["images"][0]["alchemyannotate_status"] = "has_boxes"
+        path.write_text(json.dumps(data))
+    dialog = _import(gui, monkeypatch, path)
+    assert not dialog._rotation_group.buttons()
+    assert gui.summary("r.jpg")[0][1:] == STORED
+
+
+def test_file_with_both_ways_of_counting_skips_what_is_unclear(gui, monkeypatch):
+    _tagged_photo(gui.folder / "r.jpg", 3)
+    _tagged_photo(gui.folder / "s.jpg", 6)
+    size, area = _tagged_photo(gui.folder / "t.jpg", 6)
+    gui.open("coco")
+    dialog = _import(gui, monkeypatch, _labels(gui.folder / "x.json", {
+        "r.jpg": ((400, 300), STORED), "s.jpg": ((400, 300), STORED), "t.jpg": (size, area)}))
+    assert "r.jpg" in dialog.findChildren(QLabel)[0].text()
+    assert gui.boxes("r.jpg") == []
+    for name in ("s.jpg", "t.jpg"):
+        assert all(abs(a - b) <= 2 for a, b in zip(gui.summary(name)[0][1:], STORED)), name
+
+
+def test_mask_that_cannot_be_turned_skips_the_photo(gui, monkeypatch):
+    _tagged_photo(gui.folder / "r.jpg", 3)
+    gui.open("coco")
+    path = _labels(gui.folder / "x.json", {"r.jpg": ((400, 300), STORED)})
+    data = json.loads(path.read_text())
+    data["annotations"][0]["segmentation"] = {"size": [300, 400], "counts": "abc"}
+    path.write_text(json.dumps(data))
+    _import(gui, monkeypatch, path, "turned")
+    assert gui.boxes("r.jpg") == [] and "r.jpg" in gui.messages[-1][1]
 
 
 # -- Damaged or unusual files --
@@ -1191,20 +1417,3 @@ def test_photos_that_differ_only_in_extension(gui):
     gui.start().open()
     assert [b[0] for b in gui.summary("a.png")] == ["cat"]
     assert [b[0] for b in gui.summary("a.jpg")] == ["dog"]
-
-
-@pytest.mark.xfail(strict=True, reason="ids are numbered again on every save")
-def test_coco_ids_stay_the_same(gui):
-    (gui.folder / "annotations_coco").mkdir()
-    (gui.folder / "annotations_coco" / "annotations.json").write_text(json.dumps({
-        "images": [{"id": 70, "file_name": "b.png", "width": 400, "height": 300}],
-        "annotations": [{"id": 900, "image_id": 70, "category_id": 8, "bbox": [10, 10, 50, 50]}],
-        "categories": [{"id": 8, "name": "cat"}],
-    }))
-    gui.open("coco", classes=())
-    gui.draw("cat", 50, 50, 100, 100)
-    gui.save()
-    data = gui.coco()
-    assert 70 in {i["id"] for i in data["images"]}
-    assert 900 in {a["id"] for a in data["annotations"]}
-    assert 8 in {c["id"] for c in data["categories"]}
