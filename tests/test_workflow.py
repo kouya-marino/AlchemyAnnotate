@@ -406,6 +406,49 @@ def test_export_paints_palette_images_and_drops_rotation_tags(open_app, folder, 
     assert (reader.size().width(), reader.size().height()) == (100, 80)
 
 
+def test_export_copies_photos_by_default_if_one_has_a_rotation_tag(open_app, folder, monkeypatch, tmp_path):
+    image = QImage(100, 80, QImage.Format.Format_RGB32)
+    image.fill(QColor("white"))
+    for name in ("r.jpg", "s.jpg"):
+        image.save(str(folder / name))
+        _add_rotation_tag(folder / name)
+    seen = []
+
+    class Dialog(TrainingExportDialog):
+        def exec(self):
+            seen.append((self.options.copy_photos, self._rotation_note.text()))
+            return self.DialogCode.Accepted
+
+    monkeypatch.setattr(module, "TrainingExportDialog", Dialog)
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(tmp_path / "out"))
+    monkeypatch.setattr(QMessageBox, "information", lambda *a: None)
+    app = open_app("coco")
+    app._on_checked_clean_requested()
+    app._on_export_training()
+    _visit(app, "r.jpg")
+    app._on_checked_clean_requested()
+    app._on_export_training()  # s.jpg has the tag too, but is not finished
+    assert [copied for copied, _ in seen] == [False, True]
+    assert seen[1][1].startswith("1 photo has")
+    copy = tmp_path / "out" / "training_coco_subclasses_2" / "images" / "r.jpg"
+    assert QImageReader(str(copy)).transformation() == NO_ROTATION
+
+
+def test_export_dialog_warns_about_rotated_photos(open_app):
+    dialog = TrainingExportDialog(AnnotationFormat.COCO, 5, 2, "", False, 2, 1)
+    assert dialog.options.copy_photos and "wrong place" not in dialog._rotation_note.text()
+    dialog._copy.setChecked(False)
+    assert "wrong place" in dialog._rotation_note.text()
+    dialog._unfinished.setChecked(True)
+    assert "3 photos" in dialog._rotation_note.text()
+    assert not dialog.options.copy_photos  # the user's choice stays
+
+    dialog = TrainingExportDialog(AnnotationFormat.COCO, 5, 2, "", False, 0, 1)
+    assert not dialog.options.copy_photos and dialog._rotation_note.isHidden()
+    dialog._unfinished.setChecked(True)
+    assert dialog.options.copy_photos and not dialog._rotation_note.isHidden()
+
+
 def test_export_dialog_explains_the_limits(open_app):
     dialog = TrainingExportDialog(AnnotationFormat.COCO, 2, 1, "", True)
     assert not dialog._groups.isEnabled()

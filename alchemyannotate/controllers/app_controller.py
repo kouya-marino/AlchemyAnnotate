@@ -24,7 +24,7 @@ from alchemyannotate.services.importer import (
 )
 from alchemyannotate.services.io_coco import CocoMetadata
 from alchemyannotate.services.io_router import IORouter
-from alchemyannotate.services.training_export import export_training_data
+from alchemyannotate.services.training_export import export_training_data, has_rotation_tag
 from alchemyannotate.utils.constants import AnnotationFormat, ReviewStatus
 from alchemyannotate.views.dialogs import (
     AnnotationDetectedChoice,
@@ -653,18 +653,21 @@ class AppController:
         if not self._all_loaded:
             self._load_all_annotations()
         annotations = self._annotation_store.annotations_to_save()
-        finished = sum(
-            a.status in (ReviewStatus.HAS_BOXES, ReviewStatus.CLEAN) for a in annotations.values()
-        )
+        photo_folder = self._image_loader.folder
+        finished = {
+            f for f, a in annotations.items()
+            if a.status in (ReviewStatus.HAS_BOXES, ReviewStatus.CLEAN)
+        }
+        rotated = {f for f in annotations if has_rotation_tag(photo_folder / f)}
         groups = self._project_config.class_groups
         used = dict.fromkeys(groups[c] for c in self._class_registry.classes if groups.get(c))
         dialog = TrainingExportDialog(
-            self._io_router.format, finished, len(annotations) - finished, ", ".join(used),
-            any(a.ignore_regions for a in annotations.values()), self.main_window,
+            self._io_router.format, len(finished), len(annotations) - len(finished), ", ".join(used),
+            any(a.ignore_regions for a in annotations.values()),
+            len(rotated & finished), len(rotated - finished), self.main_window,
         )
         if dialog.exec() != TrainingExportDialog.DialogCode.Accepted:
             return
-        photo_folder = self._image_loader.folder
         parent = QFileDialog.getExistingDirectory(
             self.main_window, "Create Training Folder In", str(photo_folder)
         )

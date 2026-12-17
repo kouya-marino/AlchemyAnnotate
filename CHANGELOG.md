@@ -4,6 +4,9 @@ All notable changes to AlchemyAnnotate will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- Exporting training data without copying the photos misplaced the annotations of photos with a rotation tag, as phones often add: training tools turn such photos. The export window now counts them, copies the photos by default, and warns if you turn that off
+
 ## [1.4.0] - 2026-12-17
 
 ### Added

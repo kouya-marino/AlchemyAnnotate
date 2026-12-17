@@ -48,11 +48,19 @@ def _new_folder(parent: Path, options: ExportOptions) -> Path:
             number += 1
 
 
+def has_rotation_tag(photo: Path) -> bool:
+    """Whether other tools turn or flip this photo. Annotations refer to the stored pixels."""
+    return _is_rotated(QImageReader(str(photo)))
+
+
+def _is_rotated(reader: QImageReader) -> bool:
+    return reader.transformation() != QImageIOHandler.Transformation.TransformationNone
+
+
 def _write_photo(source: Path, target: Path, regions: list[BoundingBox]) -> bool:
     """Copy a photo, painting over its ignore regions."""
     reader = QImageReader(str(source))
-    rotated = reader.transformation() != QImageIOHandler.Transformation.TransformationNone
-    if not regions and not rotated:
+    if not regions and not _is_rotated(reader):
         shutil.copyfile(source, target)
         return True
 

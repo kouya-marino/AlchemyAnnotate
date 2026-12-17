@@ -273,11 +273,15 @@ class TrainingExportDialog(QDialog):
         unfinished: int,
         group_text: str,
         has_ignore_regions: bool,
+        rotated_finished: int = 0,
+        rotated_unfinished: int = 0,
         parent=None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Export Training Data")
         self.setMinimumWidth(440)
+        self._rotated_finished = rotated_finished
+        self._rotated_unfinished = rotated_unfinished
         self._has_ignore_regions = has_ignore_regions
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel(f"{finished} finished photos, {unfinished} to do or draft"))
@@ -304,6 +308,10 @@ class TrainingExportDialog(QDialog):
         self._copy = QCheckBox("Copy the photos, with ignore regions painted over in grey")
         layout.addWidget(self._copy)
 
+        self._rotation_note = QLabel()
+        self._rotation_note.setWordWrap(True)
+        layout.addWidget(self._rotation_note)
+
         self._note = QLabel()
         self._note.setWordWrap(True)
         layout.addWidget(self._note)
@@ -316,6 +324,20 @@ class TrainingExportDialog(QDialog):
 
         self._format.currentIndexChanged.connect(lambda _: self._update())
         self._copy.toggled.connect(lambda _: self._update())
+        self._unfinished.toggled.connect(lambda _: self._on_photos_changed())
+        self._copy.setChecked(self._rotated_count > 0)
+        self._update()
+
+    @property
+    def _rotated_count(self) -> int:
+        """Photos in this export that have a rotation tag."""
+        included = self._unfinished.isEnabled() and self._unfinished.isChecked()
+        return self._rotated_finished + (self._rotated_unfinished if included else 0)
+
+    def _on_photos_changed(self) -> None:
+        # Only the photos added just now can need copies: don't undo the user's choice
+        if self._rotated_count and not self._rotated_finished:
+            self._copy.setChecked(True)
         self._update()
 
     def _update(self) -> None:
@@ -334,6 +356,17 @@ class TrainingExportDialog(QDialog):
                 "Copy the photos to hide the areas instead."
             )
         self._note.setText(note)
+
+        count, copied = self._rotated_count, self._copy.isChecked()
+        photos = "1 photo has" if count == 1 else f"{count} photos have"
+        self._rotation_note.setText(
+            f"{photos} a rotation tag, as phones often add. Training tools turn such photos, but "
+            "the annotations fit them as stored. "
+            + ("The copies are written without the tag, so everything fits." if copied
+               else "Without copies, their annotations would be in the wrong place.")
+        )
+        self._rotation_note.setStyleSheet("" if copied else "color: #e65100; font-weight: bold;")
+        self._rotation_note.setVisible(count > 0)
 
     @property
     def options(self) -> ExportOptions:

@@ -229,6 +229,10 @@ The COCO file should list each image with its `file_name`, `width` and `height`,
 
 Select a class, click **Set Group...** and enter a group such as `animal`. Then use `File > Export Training Data` and choose groups. Classes without a group keep their own name. Your working files always keep the subclasses.
 
+### What about photos with a rotation tag?
+
+Phones often store a photo sideways with a tag that tells other programs to turn it. AlchemyAnnotate shows and annotates the photo as stored, but training tools turn it, so the annotations would no longer fit. `File > Export Training Data` counts these photos and copies the photos without the tag by default. Train on the copies in the `images` folder of the export.
+
 ### How do ignore regions affect training?
 
 In COCO they are written as `iscrowd`. COCO evaluation skips them, but some trainers, including Detectron2, treat the area as background. To hide an area completely, export training data with **Copy the photos, with ignore regions painted over in grey**.
