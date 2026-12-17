@@ -4,6 +4,8 @@ All notable changes to AlchemyAnnotate will be documented in this file.
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-17
+
 ### Added
 - Deleting a class that is in use asks what to do with its annotations: move them to another class, delete them, or cancel
 - **Create new annotations** now starts empty when a folder has annotations, and keeps the existing ones in a backup folder such as `annotations_yolo_backup_1`. Before, they were loaded and changed
