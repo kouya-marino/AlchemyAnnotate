@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, Qt
@@ -487,7 +489,7 @@ class AppController:
 
     def _on_checked_clean_requested(self) -> None:
         """Toggle the clean mark on the current photo."""
-        filename = self._nav_ctrl.current_filename
+        filename = self._canvas_ctrl.current_filename  # none if the photo can't be read
         ann = self._annotation_store.get(filename) if filename else None
         if ann is None:
             self.main_window.set_review_state(clean=False, draft=False)
@@ -504,7 +506,7 @@ class AppController:
 
     def _on_approve_requested(self) -> None:
         """Accept everything left on a draft photo. With nothing left, the photo is clean."""
-        filename = self._nav_ctrl.current_filename
+        filename = self._canvas_ctrl.current_filename  # none if the photo can't be read
         ann = self._annotation_store.get(filename) if filename else None
         if ann is None or not ann.draft:
             return
@@ -851,28 +853,48 @@ class AppController:
             fname: count for fname in store.all_filenames()
             if (count := sum(b.class_name == name for b in store.get(fname).objects))
         }
+        # Everything that can stand in the way comes before the question
+        if self._yolo_labels_folder and not self._save_pending_edits():
+            return
+        try:
+            self._check_class_removal(name, used)
+        except (OSError, ValueError) as e:
+            self._warn_class_not_deleted(name, e)
+            return
+
+        choice, target = ClassInUseChoice.DELETE, ""
         if used:
             others = [c for c in self._class_registry.classes if c != name]
             dialog = ClassInUseDialog(name, sum(used.values()), len(used), others, self.main_window)
             dialog.exec()
             if dialog.choice == ClassInUseChoice.CANCEL:
                 return
-            for fname in used:
-                ann = store.get(fname)
-                if dialog.choice == ClassInUseChoice.DELETE:
-                    ann.boxes = [b for b in ann.boxes if b.ignore or b.class_name != name]
-                else:
-                    for box in ann.objects:
-                        if box.class_name == name:
-                            box.class_name = dialog.target
+            choice, target = dialog.choice, dialog.target
+        before = {fname: store.get(fname).boxes for fname in used}
+        for fname in used:
+            store.get(fname).boxes = [
+                replace(b, class_name=target) if b.class_name == name and not b.ignore else b
+                for b in before[fname]
+                if b.ignore or b.class_name != name or choice == ClassInUseChoice.MOVE
+            ]
+            store.mark_dirty(fname)
+        try:
+            self._remove_class_from_files(name)
+        except (OSError, ValueError) as e:
+            for fname, boxes in before.items():
+                store.get(fname).boxes = boxes
                 store.mark_dirty(fname)
-                self._record_in_project(fname)
+            self._autosave.save_now()
+            self._warn_class_not_deleted(name, e)
+            return
+
         self._canvas_ctrl.forget_class(name)
-        if self._remove_class_from_files(name):
-            self._class_registry.remove_class(name)
-            self._project_config.class_groups.pop(name, None)
-            if self._project_config.recently_used_class == name:
-                self._project_config.recently_used_class = ""
+        self._class_registry.remove_class(name)
+        self._project_config.class_groups.pop(name, None)
+        if self._project_config.recently_used_class == name:
+            self._project_config.recently_used_class = ""
+        for fname in used:
+            self._record_in_project(fname)
         self._refresh_class_panel()
         self._update_project_classes()
         self._save_coco_classes()
@@ -881,26 +903,36 @@ class AppController:
         if used and current:
             self._on_image_changed(current)
 
-    def _remove_class_from_files(self, name: str) -> bool:
-        """YOLO files hold class numbers, so the others have to move up. False if it failed."""
-        if not self._io_router or self._io_router.format != AnnotationFormat.YOLO:
-            return True
-        self._autosave.save_now()
-        classes = self._class_registry.classes
-        try:
-            if self._annotation_store.dirty_files():
-                raise OSError("the latest changes could not be saved")
+    @property
+    def _yolo_labels_folder(self) -> Path | None:
+        """The folder with label files, if the format is YOLO and there are any."""
+        if self._io_router and self._io_router.format == AnnotationFormat.YOLO:
             folder = self._io_router.annotation_folder()
-            if folder.exists():
-                YoloIO.remove_class(
-                    folder, classes.index(name), [c for c in classes if c != name]
-                )
-        except (OSError, ValueError) as e:
-            QMessageBox.warning(
-                self.main_window, "Class Not Deleted", f"\u201c{name}\u201d was not deleted: {e}"
+            return folder if folder.exists() else None
+        return None
+
+    def _check_class_removal(self, name: str, used: Iterable[str]) -> None:
+        """Raise ValueError if a label file outside the open photos stands in the way."""
+        folder, classes = self._yolo_labels_folder, self._class_registry.classes
+        if folder:
+            YoloIO.plan_class_removal(
+                folder, classes.index(name), len(classes), {Path(f).stem for f in used}
             )
-            return False
-        return True
+
+    def _remove_class_from_files(self, name: str) -> None:
+        """YOLO files hold class numbers, so the classes after this one have to move up."""
+        folder, classes = self._yolo_labels_folder, self._class_registry.classes
+        if folder:
+            self._autosave.save_now()
+            if self._annotation_store.dirty_files():
+                raise OSError("the changes could not be saved")
+            YoloIO.remove_class(folder, classes.index(name), [c for c in classes if c != name])
+
+    def _warn_class_not_deleted(self, name: str, error: Exception) -> None:
+        QMessageBox.warning(
+            self.main_window, "Class Not Deleted",
+            f"\u201c{name}\u201d was not deleted, and no annotation was changed: {error}",
+        )
 
     def _on_group_change_requested(self, name: str) -> None:
         groups = self._project_config.class_groups

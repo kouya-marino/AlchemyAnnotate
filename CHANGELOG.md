@@ -24,6 +24,7 @@ All notable changes to AlchemyAnnotate will be documented in this file.
 - Cancel still opened a folder that has annotations
 - Starting new annotations after a format switch carried the old ones over
 - A photo that can't be read left the previous photo open, so new annotations went to the wrong photo
+- A photo that can't be read could be marked as clean, and so become a clean example for training
 - A format switch or Export All that failed was not reported
 - A moved or resized annotation could stick out of the photo on screen but not in the file
 - Giving an ignore region a class left the photo marked as clean

@@ -106,6 +106,11 @@ class CanvasController(QObject):
     def has_clipboard(self) -> bool:
         return self._clipboard is not None
 
+    @property
+    def current_filename(self) -> str | None:
+        """The photo that is shown and can be edited."""
+        return self._current_filename
+
     def set_current_image(self, filename: str | None) -> None:
         self._current_filename = filename
         self._selected_box_id = None

@@ -128,6 +128,48 @@ def test_unreadable_photo_does_not_take_over_the_previous_one(gui):
     assert gui.photo == "c.png"
 
 
+@pytest.mark.parametrize("keys", ["C", "V"])
+def test_unreadable_photo_cannot_be_marked(gui, keys):
+    """Nobody has seen it, so it must never become a clean example."""
+    gui.open("coco")
+    gui.go("b.png")
+    gui.draw("cat", 20, 20, 60, 60)
+    gui.save()
+    data = gui.coco()
+    data["annotations"] = []
+    data["images"][0]["alchemyannotate_status"] = "todo" if keys == "C" else "draft"
+    (gui.folder / "annotations_coco" / "annotations.json").write_text(json.dumps(data))
+    project = gui.project()
+    gui.close()
+    (gui.folder / "alchemyannotate_project.json").write_text(json.dumps({**project, "review_status": {}}))
+    (gui.folder / "b.png").write_bytes(b"this is not an image")
+    gui.start().open()
+    assert gui.photo == "b.png"
+    before = gui.status()
+    (gui.window.checked_clean_requested if keys == "C" else gui.window.approve_requested).emit()
+    assert gui.status() == before == ("todo" if keys == "C" else "draft")
+    assert not gui.window._clean_action.isChecked()
+
+
+def test_typing_a_class_name_does_not_trigger_shortcuts(gui):
+    gui.open("yolo")
+    gui.draw("cat", 50, 50, 100, 100)
+    gui.window.activateWindow()
+    field = gui.window.class_panel._name_input
+    field.setFocus()
+    gui.process()
+    if not gui.window.isActiveWindow() or QApplication.focusWidget() is not field:
+        pytest.skip("this system does not give the window the keyboard")
+    QTest.keyClicks(field, "dabcpvie")
+    QTest.keyClick(field, Qt.Key.Key_Delete)
+    assert field.text() == "dabcpvie"
+    assert gui.photo == "a.png" and len(gui.boxes()) == 1 and gui.window._draw_action.isChecked()
+
+    gui.canvas.setFocus()
+    QTest.keyClick(gui.canvas, Qt.Key.Key_D)  # the same key does work on the photo
+    assert gui.photo == "b.png"
+
+
 # -- Classes --
 
 def test_add_class_with_enter_and_button(gui):
@@ -270,31 +312,39 @@ def test_class_stays_if_a_label_file_without_a_photo_uses_it(gui):
     assert (labels / "a.txt").read_text() == before
 
 
-def test_failed_renumbering_changes_nothing(gui, monkeypatch):
-    _class_used_on_two_photos(gui, "yolo")
-    gui.on_class_in_use = "dog"
-    gui.delete_class("cat")  # now dog = 0, bird = 1
+@pytest.mark.parametrize("choice", ["delete", "bird"])
+@pytest.mark.parametrize("broken", ["a.txt", "c.txt", "classes.txt"])
+def test_failed_class_deletion_changes_nothing(gui, monkeypatch, choice, broken):
+    _class_used_on_two_photos(gui, "yolo").on_class_in_use = choice
     labels = gui.folder / "annotations_yolo"
-    gui.go("a.png")
-    gui.draw("bird", 200, 200, 250, 250)
-    gui.save()
     before = {p.name: p.read_text() for p in labels.iterdir()}
     real = Path.write_text
 
-    def fail_on_c(path, *args, **kwargs):
-        if path.name == "c.txt":
+    def fail(path, *args, **kwargs):
+        if path.name == broken:
             raise OSError("disk full")
         return real(path, *args, **kwargs)
 
-    gui.on_class_in_use = "bird"
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "write_text", fail_on_c)
-        gui.delete_class("dog")
-    assert "disk full" in gui.messages[-1][1]
-    assert gui.class_rows() == ["dog", "bird"]
+        patch.setattr(Path, "write_text", fail)
+        gui.delete_class("cat")
+    assert gui.messages[-1][0] == "Class Not Deleted"
+    expected = [["cat", "dog"], ["cat"], ["bird"]]
+    assert _names(gui) == expected and gui.class_rows() == ["cat", "dog", "bird"]
+    gui.check_in_sync()
+    gui.save()
+    assert {p.name: p.read_text() for p in labels.iterdir()} == before
     gui.start().open()
-    assert _names(gui) == [["bird", "bird", "bird"], ["bird"], ["bird"]]
-    assert (labels / "c.txt").read_text() == before["c.txt"]
+    assert _names(gui) == expected
+
+
+def test_nothing_is_asked_if_the_class_cannot_be_deleted(gui):
+    _class_used_on_two_photos(gui, "yolo").on_class_in_use = "delete"
+    (gui.folder / "annotations_yolo" / "gone.txt").write_text("0 0.5 0.5 0.1 0.1\n")
+    asked = len(gui.dialogs)
+    gui.delete_class("cat")
+    assert "gone.txt" in gui.messages[-1][1] and len(gui.dialogs) == asked
+    assert _names(gui) == [["cat", "dog"], ["cat"], ["bird"]]
 
 
 # -- Drawing --

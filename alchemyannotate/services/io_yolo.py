@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 
 from alchemyannotate.models.annotation import BoundingBox, ImageAnnotation
@@ -96,17 +97,19 @@ class YoloIO:
         txt_path.write_text("\n".join(lines) + "\n" if lines else "", encoding="utf-8")
 
     @staticmethod
-    def remove_class(folder: Path, index: int, remaining: list[str]) -> None:
-        """Renumber every label file after the class at index was removed.
+    def plan_class_removal(
+        folder: Path, index: int, class_count: int, skip: Iterable[str] = ()
+    ) -> tuple[dict[Path, str], dict[Path, str]]:
+        """The label files that change when a class is removed: their old and new content.
 
         Works on the files themselves, so photos that were not opened, or are no longer in the
         folder, are covered too, and no coordinate changes. Raises ValueError if a file still
-        uses the class. Nothing is changed if it fails.
+        uses the class. skip has the names, without extension, of files not to look at.
         """
         before: dict[Path, str] = {}
         after: dict[Path, str] = {}
         for path in sorted(folder.glob("*.txt")):
-            if path.name == "classes.txt":
+            if path.name == "classes.txt" or path.stem in skip:
                 continue
             text = path.read_text(encoding="utf-8")
             lines = []
@@ -115,7 +118,7 @@ class YoloIO:
                 if number.isdigit() and rest:
                     if int(number) == index:
                         raise ValueError(f"{path.name} still uses this class")
-                    if int(number) > len(remaining):
+                    if int(number) >= class_count:
                         raise ValueError(f"{path.name} uses class number {number}, which has no name")
                     if int(number) > index:
                         line = f"{int(number) - 1} {rest}"
@@ -123,6 +126,15 @@ class YoloIO:
             new = "\n".join(lines) + ("\n" if text.endswith("\n") else "")
             if new != text:
                 before[path], after[path] = text, new
+        return before, after
+
+    @staticmethod
+    def remove_class(folder: Path, index: int, remaining: list[str]) -> None:
+        """Renumber every label file after the class at index was removed.
+
+        If it fails, every file is put back as it was.
+        """
+        before, after = YoloIO.plan_class_removal(folder, index, len(remaining) + 1)
         classes = folder / "classes.txt"
         if classes.exists():
             before[classes] = classes.read_text(encoding="utf-8")
