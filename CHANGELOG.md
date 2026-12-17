@@ -7,6 +7,7 @@ All notable changes to AlchemyAnnotate will be documented in this file.
 ### Added
 - Deleting a class that is in use asks what to do with its annotations: move them to another class, delete them, or cancel
 - **Create new annotations** now starts empty when a folder has annotations, and keeps the existing ones in a backup folder such as `annotations_yolo_backup_1`. Before, they were loaded and changed
+- Warning about photos that differ only in their extension, such as `a.jpg` and `a.png`: in YOLO and VOC format they share one annotation file
 - Damaged annotation and project files are reported, and a copy is kept with the ending `.damaged`
 
 ### Changed

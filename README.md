@@ -205,6 +205,10 @@ No other external dependencies. XML and JSON handling use Python standard librar
 
 Yes. AlchemyAnnotate will prompt you to export existing annotations to the new format when you switch.
 
+### Can two photos have the same name with a different extension?
+
+Use COCO format for such a folder. YOLO and VOC files are named after the photo without its extension, so `a.jpg` and `a.png` would share one file. AlchemyAnnotate warns you when you open such a folder.
+
 ### What happens when I delete a class?
 
 If annotations still use it, you choose: move them to another class, delete them, or cancel. YOLO label files hold class numbers, so they are renumbered to keep every label right.

@@ -266,6 +266,24 @@ class AppController:
         ):
             self._canvas_ctrl.set_active_class(self._project_config.recently_used_class)
             self.main_window.class_panel.show_active(self._project_config.recently_used_class)
+        self._warn_about_shared_files()
+
+    def _warn_about_shared_files(self) -> None:
+        """YOLO and VOC files are named after the photo without its extension."""
+        if self._io_router.format == AnnotationFormat.COCO:
+            return
+        by_stem: dict[str, list[str]] = {}
+        for name in self._image_loader.image_list:
+            by_stem.setdefault(Path(name).stem, []).append(name)
+        shared = [" and ".join(names) for names in by_stem.values() if len(names) > 1]
+        if shared:
+            shown = "\n".join(shared[:10]) + ("\n..." if len(shared) > 10 else "")
+            QMessageBox.warning(
+                self.main_window, "Photos With the Same Name",
+                "These photos differ only in their extension:\n\n" + shown + "\n\n"
+                f"In {self._io_router.format.value.upper()} format they share one annotation file, so "
+                "the one saved last overwrites the other. Rename one of them, or use the COCO format.",
+            )
 
     def _start_empty(self, folder: Path, existing_formats: list[AnnotationFormat]) -> bool:
         """Move the existing annotations, and the marks that belong to them, to a backup."""
@@ -1171,6 +1189,7 @@ class AppController:
             self._on_image_changed(current)
         self._refresh_class_panel()
         self._update_sidebar_statuses()
+        self._warn_about_shared_files()
 
     # -- Save --
 

@@ -1022,6 +1022,19 @@ def test_empty_checkbox_can_be_seen_in_both_themes(gui):
         assert max(row) - min(row) > 40, (dark, row)
 
 
+@pytest.mark.parametrize("fmt, warned", [("yolo", True), ("voc", True), ("coco", False)])
+def test_photos_with_the_same_name_are_reported(gui, fmt, warned):
+    add_photos(gui.folder, "a.jpg")
+    gui.open(fmt)
+    assert [t for t, _ in gui.messages] == ["Photos With the Same Name"] * warned
+    if warned:
+        assert "a.jpg and a.png" in gui.messages[0][1] and "b.png" not in gui.messages[0][1]
+    else:
+        gui.draw("cat", 50, 50, 100, 100)
+        gui.window._format_combo.setCurrentIndex(gui.window._format_combo.findData("yolo"))
+        assert gui.messages[-1][0] == "Photos With the Same Name"
+
+
 # -- Known problems. A test that starts to pass fails the run, so this list stays right --
 
 @pytest.mark.xfail(strict=True, reason="both photos use a.txt, so the last one saved wins")
