@@ -19,7 +19,7 @@ Export your annotations in **YOLO**, **Pascal VOC**, and **COCO** formats with a
 - **Existing Annotation Detection** - Automatically detects and loads previously saved annotations when opening a folder
 - **Project Session File** - Remembers your last opened image, selected format, class list, and preferences across sessions
 - **Image Navigation** - Browse images using sidebar, keyboard shortcuts, or arrow keys
-- **Zoom and Pan** - Zoom with Ctrl+Scroll and pan with middle-click for precise annotation on large images
+- **Zoom and Pan** - Zoom with the mouse wheel and drag to move around, also while drawing. A small overview shows the whole image and marks the zoomed part
 - **Review Status** - The sidebar shows which images are to do, draft, have annotations, or are checked and clean
 - **Photo Filter** - Show images by status, class or low confidence, and step through only those
 - **Import Predictions** - Load COCO files or YOLO labels from any location as drafts, then correct and approve them
@@ -124,8 +124,11 @@ alchemyannotate
 | `A` or `Left Arrow` | Previous image |
 | `D` or `Right Arrow` | Next image |
 | `Ctrl+0` | Fit image to window |
-| `Ctrl+Scroll` | Zoom in / out |
-| `Middle-click drag` | Pan the image |
+| `Mouse wheel` | Zoom in / out at the cursor, also while drawing |
+| `Ctrl++` / `Ctrl+-` | Zoom in / out |
+| `Space` + drag, or middle-click drag | Move the image |
+| Drag | Move the image, when drawing is off |
+| `O` | Show or hide the overview of a zoomed image |
 
 ---
 

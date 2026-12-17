@@ -108,6 +108,21 @@ def _make_icon_clean() -> QIcon:
     return QIcon(pm)
 
 
+def _make_icon_zoom(zoom_in: bool) -> QIcon:
+    pm = QPixmap(24, 24)
+    pm.fill(QColor("transparent"))
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(QPen(QColor("#00897b"), 2))
+    p.drawEllipse(3, 3, 14, 14)
+    p.drawLine(15, 15, 21, 21)
+    p.drawLine(7, 10, 13, 10)
+    if zoom_in:
+        p.drawLine(10, 7, 10, 13)
+    p.end()
+    return QIcon(pm)
+
+
 class MainWindow(QMainWindow):
     """Main application window."""
 
@@ -284,10 +299,32 @@ class MainWindow(QMainWindow):
         # View menu
         view_menu = menubar.addMenu("&View")
 
+        # Ctrl+= is the same key as Ctrl++ without Shift on many keyboards
+        self._zoom_in_action = QAction(_make_icon_zoom(True), "Zoom &In", self)
+        self._zoom_in_action.setShortcuts([QKeySequence("Ctrl++"), QKeySequence("Ctrl+=")])
+        self._zoom_in_action.setToolTip("Zoom in [Ctrl++ or mouse wheel]")
+        self._zoom_in_action.triggered.connect(lambda: self.canvas.zoom_in())
+        view_menu.addAction(self._zoom_in_action)
+
+        self._zoom_out_action = QAction(_make_icon_zoom(False), "Zoom &Out", self)
+        self._zoom_out_action.setShortcut(QKeySequence("Ctrl+-"))
+        self._zoom_out_action.setToolTip("Zoom out [Ctrl+- or mouse wheel]")
+        self._zoom_out_action.triggered.connect(lambda: self.canvas.zoom_out())
+        view_menu.addAction(self._zoom_out_action)
+
         fit_action = QAction("&Fit to Window", self)
         fit_action.setShortcut(QKeySequence("Ctrl+0"))
         fit_action.triggered.connect(self.fit_to_window_requested.emit)
         view_menu.addAction(fit_action)
+
+        self._overview_action = QAction("Show O&verview When Zoomed", self)
+        self._overview_action.setCheckable(True)
+        self._overview_action.setChecked(True)
+        self._overview_action.setShortcut(QKeySequence("O"))
+        self._overview_action.toggled.connect(lambda on: self.canvas.set_overview_enabled(on))
+        view_menu.addAction(self._overview_action)
+
+        view_menu.addSeparator()
 
         self._labels_action = QAction("Show &Labels", self)
         self._labels_action.setCheckable(True)
@@ -399,6 +436,10 @@ class MainWindow(QMainWindow):
         self._approve_action.setShortcut(QKeySequence("V"))
         self._approve_action.triggered.connect(self.approve_requested.emit)
         toolbar.addAction(self._approve_action)
+
+        toolbar.addSeparator()
+        toolbar.addAction(self._zoom_in_action)
+        toolbar.addAction(self._zoom_out_action)
 
     def _on_draw_toggled(self, checked: bool) -> None:
         if checked:
@@ -522,8 +563,11 @@ class MainWindow(QMainWindow):
         <h3>View</h3>
         <table>
         <tr><td><b>Ctrl+0</b></td><td>Fit image to window</td></tr>
-        <tr><td><b>Ctrl+Scroll</b></td><td>Zoom in/out</td></tr>
-        <tr><td><b>Middle-click drag</b></td><td>Pan</td></tr>
+        <tr><td><b>Mouse wheel</b></td><td>Zoom in/out at the cursor, also while drawing</td></tr>
+        <tr><td><b>Ctrl++ / Ctrl+-</b></td><td>Zoom in/out</td></tr>
+        <tr><td><b>Space + drag</b></td><td>Move the photo (or drag with the middle button)</td></tr>
+        <tr><td><b>Drag</b></td><td>Move the photo, when drawing is off</td></tr>
+        <tr><td><b>O</b></td><td>Show or hide the overview of a zoomed photo</td></tr>
         <tr><td><b>L</b></td><td>Toggle annotation labels</td></tr>
         </table>
         <h3>File</h3>

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal, QRectF, QPointF
+from PySide6.QtCore import QEvent, Qt, Signal, QRectF, QPointF
 from PySide6.QtGui import (
     QPixmap, QPen, QColor, QBrush, QPainter, QWheelEvent, QMouseEvent,
     QPolygonF, QFont,
 )
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
+    QApplication,
     QGraphicsView,
     QGraphicsScene,
     QGraphicsPixmapItem,
@@ -14,8 +16,11 @@ from PySide6.QtWidgets import (
     QGraphicsEllipseItem,
     QGraphicsLineItem,
     QGraphicsSimpleTextItem,
+    QLineEdit,
     QMenu,
 )
+
+from alchemyannotate.views.overview import OverviewWidget
 
 
 class BoxRectItem(QGraphicsRectItem):
@@ -111,6 +116,10 @@ class AnnotationCanvas(QGraphicsView):
     context_edit_class_requested = Signal(str)        # box_id
     context_copy_requested = Signal(str)              # box_id
 
+    WHEEL_STEP = 1.15   # one notch of the mouse wheel
+    BUTTON_STEP = 1.25  # Zoom In and Zoom Out
+    MAX_SCALE = 40.0    # screen pixels per photo pixel
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._scene = QGraphicsScene(self)
@@ -148,13 +157,25 @@ class AnnotationCanvas(QGraphicsView):
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         self.setDragMode(QGraphicsView.DragMode.NoDrag)
-        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        # _zoom_at keeps the point in place. AnchorUnderMouse uses the last mouse move
+        # that reached QGraphicsView, which is outdated while a box is being dragged.
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
+        self.viewport().setMouseTracking(True)
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
 
-        self._panning = False
+        # Panning: middle button, Space + left button, or left button with drawing off
+        self._pan_button: Qt.MouseButton | None = None
         self._pan_start = QPointF()
+        self._space_held = False
+        self._watching_keys = False
+
+        # Overview. A child of the view, since scrolling moves the viewport's children.
+        self._overview_enabled = True
+        self._overview = OverviewWidget(self)
+        self._overview.moved_to.connect(self._center_on)
+        self._overview.released.connect(self._update_overview)
 
     def set_image(self, pixmap: QPixmap) -> None:
         """Display a new image, clearing all items."""
@@ -165,12 +186,23 @@ class AnnotationCanvas(QGraphicsView):
         self._label_items.clear()
         self._pixmap_item = self._scene.addPixmap(pixmap)
         self._scene.setSceneRect(QRectF(pixmap.rect()))
+        self._overview.set_photo(pixmap)
         self.fit_to_window()
 
     def fit_to_window(self) -> None:
         if self._pixmap_item:
             self.fitInView(self._scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
-            self._emit_zoom()
+            self._after_zoom()
+
+    def zoom_in(self) -> None:
+        self._zoom_at(QRectF(self.viewport().rect()).center(), self.BUTTON_STEP)
+
+    def zoom_out(self) -> None:
+        self._zoom_at(QRectF(self.viewport().rect()).center(), 1 / self.BUTTON_STEP)
+
+    def set_overview_enabled(self, enabled: bool) -> None:
+        self._overview_enabled = enabled
+        self._update_overview()
 
     def clear_canvas(self) -> None:
         self._cancel_polygon_drawing()
@@ -179,6 +211,8 @@ class AnnotationCanvas(QGraphicsView):
         self._pixmap_item = None
         self._box_items.clear()
         self._label_items.clear()
+        self._overview.set_photo(None)
+        self._update_overview()
 
     # -- Box management --
 
@@ -227,6 +261,7 @@ class AnnotationCanvas(QGraphicsView):
         self._draw_enabled = enabled
         if not enabled:
             self._cancel_polygon_drawing()
+        self._update_cursor()
 
     def set_polygon_mode(self, enabled: bool) -> None:
         if self._drawing_polygon:
@@ -344,9 +379,11 @@ class AnnotationCanvas(QGraphicsView):
         pen.setCosmetic(True)
         brush = QBrush(self._draw_color)
         dot = self._scene.addEllipse(
-            scene_pos.x() - dot_size / 2, scene_pos.y() - dot_size / 2,
-            dot_size, dot_size, pen, brush,
+            -dot_size / 2, -dot_size / 2, dot_size, dot_size, pen, brush,
         )
+        dot.setPos(scene_pos)
+        # Same size on screen at any zoom, so it doesn't cover what is being outlined
+        dot.setFlag(dot.GraphicsItemFlag.ItemIgnoresTransformations, True)
         self._polygon_preview_items.append(dot)
 
         if len(self._polygon_points) >= 2:
@@ -381,11 +418,10 @@ class AnnotationCanvas(QGraphicsView):
     # -- Mouse events --
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.MiddleButton:
-            self._panning = True
-            self._pan_start = event.position()
-            self.setCursor(Qt.CursorShape.ClosedHandCursor)
-            event.accept()
+        if event.button() == Qt.MouseButton.MiddleButton or (
+            event.button() == Qt.MouseButton.LeftButton and self._space_held
+        ):
+            self._start_panning(event)
             return
 
         if event.button() == Qt.MouseButton.RightButton:
@@ -434,7 +470,7 @@ class AnnotationCanvas(QGraphicsView):
                 self.highlight_box(None)
                 self.box_deselected.emit()
                 self.canvas_clicked.emit()
-                super().mousePressEvent(event)
+                self._start_panning(event)
                 return
 
             # On the image? Start drawing
@@ -469,28 +505,31 @@ class AnnotationCanvas(QGraphicsView):
         super().mouseDoubleClickEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        if self._panning:
+        if self._pan_button is not None:
             delta = event.position() - self._pan_start
             self._pan_start = event.position()
-            self.horizontalScrollBar().setValue(
-                int(self.horizontalScrollBar().value() - delta.x())
-            )
-            self.verticalScrollBar().setValue(
-                int(self.verticalScrollBar().value() - delta.y())
-            )
+            self._scroll_by(-delta)
+            self._continue_drag(event.position())
             event.accept()
             return
 
-        if self._drawing and self._draw_start and self._draw_rect_item:
-            scene_pos = self.mapToScene(event.position().toPoint())
-            rect = QRectF(self._draw_start, scene_pos).normalized()
-            self._draw_rect_item.setRect(rect)
+        if self._continue_drag(event.position()):
             event.accept()
             return
+
+        super().mouseMoveEvent(event)
+
+    def _continue_drag(self, view_pos: QPointF) -> bool:
+        """Update the box being drawn, resized or moved. False if there is none."""
+        scene_pos = self._to_scene(view_pos)
+
+        if self._drawing and self._draw_start and self._draw_rect_item:
+            rect = QRectF(self._draw_start, scene_pos).normalized()
+            self._draw_rect_item.setRect(rect)
+            return True
 
         # Handle resize / vertex drag
         if self._active_handle and self._move_start:
-            scene_pos = self.mapToScene(event.position().toPoint())
             box_id = self._active_handle.parent_box_id
             item = self._box_items.get(box_id)
 
@@ -516,12 +555,10 @@ class AnnotationCanvas(QGraphicsView):
                     item.setPolygon(polygon)
                     self._update_handle_positions()
 
-            event.accept()
-            return
+            return True
 
         # Handle box/polygon move
         if self._moving and self._move_start and self._move_box_id:
-            scene_pos = self.mapToScene(event.position().toPoint())
             delta = scene_pos - self._move_start
             item = self._box_items.get(self._move_box_id)
             if isinstance(item, BoxRectItem):
@@ -536,15 +573,14 @@ class AnnotationCanvas(QGraphicsView):
                 item.setPolygon(translated)
             self._move_start = scene_pos
             self._update_handle_positions()
-            event.accept()
-            return
+            return True
 
-        super().mouseMoveEvent(event)
+        return False
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.MiddleButton and self._panning:
-            self._panning = False
-            self.setCursor(Qt.CursorShape.ArrowCursor)
+        if event.button() == self._pan_button:
+            self._pan_button = None
+            self._update_cursor()
             event.accept()
             return
 
@@ -628,17 +664,152 @@ class AnnotationCanvas(QGraphicsView):
         super().keyPressEvent(event)
 
     def wheelEvent(self, event: QWheelEvent) -> None:
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            factor = 1.15 if event.angleDelta().y() > 0 else 1.0 / 1.15
-            self.scale(factor, factor)
-            self._emit_zoom()
-            event.accept()
-        else:
-            super().wheelEvent(event)
+        # Sideways scrolling has no vertical part and must not zoom
+        dy = event.angleDelta().y()
+        if dy:
+            self._zoom_at(event.position(), self.WHEEL_STEP ** (dy / 120))
+        event.accept()
 
-    def _emit_zoom(self) -> None:
-        zoom = self.transform().m11() * 100
-        self.zoom_changed.emit(zoom)
+    # -- Zooming and panning --
+
+    def _to_scene(self, view_pos: QPointF) -> QPointF:
+        # mapToScene only takes whole pixels
+        return self.viewportTransform().inverted()[0].map(view_pos)
+
+    def _scroll_by(self, delta: QPointF) -> None:
+        for bar, amount in (
+            (self.horizontalScrollBar(), delta.x()),
+            (self.verticalScrollBar(), delta.y()),
+        ):
+            bar.setValue(bar.value() + round(amount))
+
+    def _min_scale(self) -> float:
+        """Zooming out stops at the whole photo, or at full size for small photos."""
+        size = self.maximumViewportSize()
+        photo = self._scene.sceneRect()
+        fit = min((size.width() - 4) / photo.width(), (size.height() - 4) / photo.height())
+        return min(fit, 1.0)
+
+    def _zoom_at(self, view_pos: QPointF, factor: float) -> None:
+        """Zoom, keeping the photo under view_pos in place."""
+        if self._pixmap_item is None:
+            return
+        old = self.transform().m11()
+        if factor > 1:
+            new = max(old, min(old * factor, self.MAX_SCALE))
+        else:
+            new = min(old, max(old * factor, self._min_scale()))
+        if new == old:
+            return
+        scene_pos = self._to_scene(view_pos)
+        self.scale(new / old, new / old)
+        self._scroll_by(self.viewportTransform().map(scene_pos) - view_pos)
+        # At the edge of the photo the point can't stay in place
+        self._continue_drag(view_pos)
+        self._after_zoom()
+
+    def _after_zoom(self) -> None:
+        self.zoom_changed.emit(self.transform().m11() * 100)
+        self._update_overview()
+
+    def _start_panning(self, event: QMouseEvent) -> None:
+        if self._pan_button is None:
+            self._pan_button = event.button()
+            self._pan_start = event.position()
+            self._update_cursor()
+        event.accept()
+
+    def _update_cursor(self) -> None:
+        if self._pan_button is not None:
+            self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+        elif self._space_held or not self._draw_enabled:
+            self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
+        else:
+            self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
+
+    # Space works while the cursor is over the photo, also when the keyboard focus
+    # is in a list, where Space would otherwise change the selection.
+
+    def enterEvent(self, event) -> None:
+        self._watch_keys(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._watch_keys(False)
+        super().leaveEvent(event)
+
+    def hideEvent(self, event) -> None:
+        self._watch_keys(False)
+        super().hideEvent(event)
+
+    def _watch_keys(self, watch: bool) -> None:
+        if watch == self._watching_keys:
+            return
+        self._watching_keys = watch
+        if watch:
+            QApplication.instance().installEventFilter(self)
+        else:
+            QApplication.instance().removeEventFilter(self)
+            self._set_space_held(False)
+
+    def _set_space_held(self, held: bool) -> None:
+        if held != self._space_held:
+            self._space_held = held
+            self._update_cursor()
+
+    def eventFilter(self, watched, event) -> bool:
+        kind = event.type()
+        if kind == QEvent.Type.ApplicationDeactivate:
+            self._set_space_held(False)
+        elif kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            if event.key() == Qt.Key.Key_Space and self._space_is_free():
+                if not event.isAutoRepeat():
+                    self._set_space_held(kind == QEvent.Type.KeyPress)
+                return True
+        return super().eventFilter(watched, event)
+
+    def _space_is_free(self) -> bool:
+        """False while typing, or while a dialog is open."""
+        typing = isinstance(QApplication.focusWidget(), (QLineEdit, QAbstractSpinBox))
+        return self.window().isActiveWindow() and not typing
+
+    # -- Overview --
+
+    def _center_on(self, scene_pos: QPointF) -> None:
+        center = QRectF(self.viewport().rect()).center()
+        self._scroll_by(self.viewportTransform().map(scene_pos) - center)
+
+    def _update_overview(self) -> None:
+        overview = self._overview
+        h, v = self.horizontalScrollBar(), self.verticalScrollBar()
+        can_h, can_v = h.maximum() > h.minimum(), v.maximum() > v.minimum()
+        if self._pixmap_item is None or not self._overview_enabled or not (can_h or can_v):
+            overview.hide()
+            return
+        photo = self._scene.sceneRect()
+        view = self.viewport().geometry()
+        top_left = self._to_scene(QPointF(0, 0))
+        bottom_right = self._to_scene(QPointF(view.width(), view.height()))
+        overview.set_visible_rect(QRectF(top_left, bottom_right).intersected(photo))
+        if not overview.dragging:
+            overview.fit_into(view.size())
+            # In the bottom right corner, the end of the photo would stay covered:
+            # there is nothing left to scroll. Any other corner can be scrolled free.
+            at_end = h.value() == h.maximum() and v.value() == v.maximum()
+            margin = 10
+            x = view.right() - overview.width() - margin
+            y = view.bottom() - overview.height() - margin
+            if at_end and can_v:
+                y = view.top() + margin
+            elif at_end:
+                x = view.left() + margin
+            overview.move(x, y)
+        overview.show()
+
+    def scrollContentsBy(self, dx: int, dy: int) -> None:
+        super().scrollContentsBy(dx, dy)
+        self._update_overview()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        self._update_overview()

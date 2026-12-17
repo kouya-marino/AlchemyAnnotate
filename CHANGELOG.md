@@ -4,6 +4,20 @@ All notable changes to AlchemyAnnotate will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Zoom buttons and keys**: Zoom In and Zoom Out in the toolbar and View menu (Ctrl++ and Ctrl+-)
+- **Overview**: when part of the photo is out of view, a small picture of the whole photo shows a box around the zoomed part. Click or drag in it to move there. O hides or shows it
+- **Drag to move the photo**: hold Space and drag, or just drag when drawing is off. The middle button still works
+
+### Changed
+- The mouse wheel zooms without holding Ctrl
+- Zooming out stops when the whole photo is visible
+- The points of a polygon being drawn keep the same size on screen at any zoom
+
+### Fixed
+- Zooming while drawing, resizing or moving an annotation made the photo jump away from the cursor
+- Scrolling sideways zoomed out
+
 ## [1.3.0] - 2026-12-17
 
 ### Added
