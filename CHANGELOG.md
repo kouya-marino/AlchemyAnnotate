@@ -4,6 +4,8 @@ All notable changes to AlchemyAnnotate will be documented in this file.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-17
+
 ### Added
 - **Checked and clean status**: mark a photo as checked with nothing to annotate (C, or the Checked Clean toolbar button). The sidebar shows to do, has annotations, and checked and clean. Adding an annotation withdraws the mark
 - **Clean photos in COCO**: photos checked as clean are saved and exported without annotations, as are photos already listed in the COCO file. Photos that were only opened are left out
