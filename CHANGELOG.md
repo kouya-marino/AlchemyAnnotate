@@ -4,6 +4,8 @@ All notable changes to AlchemyAnnotate will be documented in this file.
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-17
+
 ### Added
 - Importing labels made elsewhere now handles photos with a rotation tag, as phones often add. If the labels were made on the turned photos, they are turned to fit. The app finds out from the file, or asks
 
