@@ -4,6 +4,8 @@ All notable changes to AlchemyAnnotate will be documented in this file.
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-17
+
 ### Added
 - **Zoom buttons and keys**: Zoom In and Zoom Out in the toolbar and View menu (Ctrl++ and Ctrl+-)
 - **Overview**: when part of the photo is out of view, a small picture of the whole photo shows a box around the zoomed part. Click or drag in it to move there. O hides or shows it
