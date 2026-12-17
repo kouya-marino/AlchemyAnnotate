@@ -4,6 +4,8 @@ All notable changes to AlchemyAnnotate will be documented in this file.
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-17
+
 ### Changed
 - Toolbar buttons that are on, such as Draw Box, are highlighted in blue with a glow
 
