@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (
     QStatusBar,
     QMenuBar,
     QToolBar,
+    QToolButton,
+    QGraphicsDropShadowEffect,
     QInputDialog,
     QApplication,
 )
@@ -121,6 +123,15 @@ def _make_icon_zoom(zoom_in: bool) -> QIcon:
         p.drawLine(10, 7, 10, 13)
     p.end()
     return QIcon(pm)
+
+
+# The same on light and dark themes. Every button has a border, so nothing moves when it lights up.
+_TOOLBAR_STYLE = """
+QToolBar { spacing: 1px; padding: 4px; }
+QToolButton { border: 2px solid transparent; border-radius: 6px; padding: 2px; }
+QToolButton:hover { background: rgba(33, 150, 243, 25); }
+QToolButton:checked { background: rgba(33, 150, 243, 50); border-color: #2196f3; }
+"""
 
 
 class MainWindow(QMainWindow):
@@ -366,7 +377,7 @@ class MainWindow(QMainWindow):
         help_menu.addAction(shortcuts_action)
 
     def _setup_toolbar(self) -> None:
-        toolbar = QToolBar("Annotation Tools")
+        self._toolbar = toolbar = QToolBar("Annotation Tools")
         toolbar.setIconSize(QSize(24, 24))
         toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         toolbar.setMovable(False)
@@ -441,6 +452,23 @@ class MainWindow(QMainWindow):
         toolbar.addAction(self._zoom_in_action)
         toolbar.addAction(self._zoom_out_action)
 
+        toolbar.setStyleSheet(_TOOLBAR_STYLE)
+        for action in (
+            self._draw_action, self._polygon_action, self._ignore_action, self._clean_action
+        ):
+            self._add_glow(toolbar.widgetForAction(action))
+
+    @staticmethod
+    def _add_glow(button: QToolButton) -> None:
+        """Make a toolbar button glow while it is on."""
+        glow = QGraphicsDropShadowEffect(button)
+        glow.setColor(QColor("#2196f3"))
+        glow.setBlurRadius(16)
+        glow.setOffset(0, 0)
+        glow.setEnabled(button.isChecked())
+        button.setGraphicsEffect(glow)
+        button.toggled.connect(glow.setEnabled)
+
     def _on_draw_toggled(self, checked: bool) -> None:
         if checked:
             self._polygon_action.blockSignals(True)
@@ -477,6 +505,8 @@ class MainWindow(QMainWindow):
     def _toggle_dark_theme(self, enabled: bool) -> None:
         self._dark_theme = enabled
         app = QApplication.instance()
+        # A widget with a style sheet keeps its old colors, so add it again afterwards
+        self._toolbar.setStyleSheet("")
         if enabled:
             palette = QPalette()
             dark = QColor(45, 45, 45)
@@ -499,6 +529,7 @@ class MainWindow(QMainWindow):
             app.setPalette(palette)
         else:
             app.setPalette(app.style().standardPalette())
+        self._toolbar.setStyleSheet(_TOOLBAR_STYLE)
 
     # -- Drag and drop --
 
