@@ -415,3 +415,16 @@ def test_export_dialog_explains_the_limits(open_app):
     assert not dialog._unfinished.isEnabled()
     dialog._copy.setChecked(True)
     assert dialog._note.text() == ""
+
+
+def test_import_reminds_about_drafts_without_confidence():
+    dialog = ImportDialog(["summary"], False, 0)
+    assert not dialog._reminder.isHidden()
+    dialog._predictions.setChecked(True)
+    assert dialog._reminder.isHidden()
+    dialog._predictions.setChecked(False)
+    assert not dialog._reminder.isHidden()
+
+    # With confidence values the box is ticked already, so there is nothing to remind about
+    dialog = ImportDialog(["summary"], True, 0)
+    assert dialog.is_predictions and dialog._reminder.isHidden()
