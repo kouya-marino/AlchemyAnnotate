@@ -1,0 +1,39 @@
+name: Publish to PyPI
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      # A version on PyPI cannot be replaced, so stop before uploading the wrong one.
+      - name: Check that the tag matches the version
+        run: |
+          project=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+          module=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' alchemyannotate/__init__.py)
+          echo "tag $GITHUB_REF_NAME, pyproject.toml $project, __init__.py $module"
+          test "$GITHUB_REF_NAME" = "v$project" && test "$GITHUB_REF_NAME" = "v$module"
+      - name: Install build tools
+        run: pip install build
+      - name: Build package
+        run: python -m build
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          # Same as AlchemyDetect: signing attestations sometimes fails before the upload.
+          attestations: false
