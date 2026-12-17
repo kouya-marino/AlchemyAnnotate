@@ -10,10 +10,14 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QButtonGroup,
+    QCheckBox,
     QDialogButtonBox,
     QComboBox,
     QLineEdit,
 )
+
+from alchemyannotate.services.training_export import ExportOptions
+from alchemyannotate.utils.constants import AnnotationFormat
 
 
 class FormatSwitchChoice(Enum):
@@ -183,3 +187,147 @@ class ClassSelectDialog(QDialog):
         else:
             return
         super().accept()
+
+
+class ImportConflict(Enum):
+    KEEP = "keep"
+    ADD = "add"
+    REPLACE = "replace"
+
+
+class ImportDialog(QDialog):
+    """Shows what an import will do and asks how to handle photos that have annotations."""
+
+    def __init__(
+        self,
+        summary: list[str],
+        is_predictions: bool,
+        conflict_count: int,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Import Annotations")
+        self.setMinimumWidth(440)
+        layout = QVBoxLayout(self)
+        label = QLabel("\n".join(summary))
+        label.setWordWrap(True)
+        layout.addWidget(label)
+
+        self._predictions = QCheckBox("These are model predictions: mark the photos as draft")
+        self._predictions.setChecked(is_predictions)
+        self._predictions.setToolTip("Draft photos count as finished only after you approve them")
+        layout.addWidget(self._predictions)
+
+        self._group = QButtonGroup(self)
+        if conflict_count:
+            layout.addWidget(QLabel(
+                f"Photos you already annotated or marked clean: {conflict_count}. "
+                "What should happen to them?"
+            ))
+            for choice, text in (
+                (ImportConflict.KEEP, "Keep mine and skip these photos"),
+                (ImportConflict.ADD, "Add the imported annotations to mine"),
+                (ImportConflict.REPLACE, "Replace mine (cannot be undone)"),
+            ):
+                radio = QRadioButton(text)
+                radio.setProperty("choice", choice.value)
+                radio.setChecked(choice == ImportConflict.KEEP)
+                self._group.addButton(radio)
+                layout.addWidget(radio)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        buttons.addButton("Import", QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    @property
+    def is_predictions(self) -> bool:
+        return self._predictions.isChecked()
+
+    @property
+    def conflict(self) -> ImportConflict:
+        button = self._group.checkedButton()
+        return ImportConflict(button.property("choice")) if button else ImportConflict.KEEP
+
+
+class TrainingExportDialog(QDialog):
+    """Options for writing a training set."""
+
+    def __init__(
+        self,
+        current_format: AnnotationFormat,
+        finished: int,
+        unfinished: int,
+        group_text: str,
+        has_ignore_regions: bool,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Export Training Data")
+        self.setMinimumWidth(440)
+        self._has_ignore_regions = has_ignore_regions
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(f"{finished} finished photos, {unfinished} to do or draft"))
+
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Format:"))
+        self._format = QComboBox()
+        for fmt in AnnotationFormat:
+            self._format.addItem(fmt.value.upper(), fmt.value)
+        self._format.setCurrentIndex(self._format.findData(current_format.value))
+        row.addWidget(self._format, stretch=1)
+        layout.addLayout(row)
+
+        self._subclasses = QRadioButton("Train on subclasses")
+        self._subclasses.setChecked(True)
+        self._groups = QRadioButton(f"Train on groups ({group_text or 'none set'})")
+        self._groups.setEnabled(bool(group_text))
+        layout.addWidget(self._subclasses)
+        layout.addWidget(self._groups)
+
+        self._unfinished = QCheckBox()
+        layout.addWidget(self._unfinished)
+
+        self._copy = QCheckBox("Copy the photos, with ignore regions painted over in grey")
+        layout.addWidget(self._copy)
+
+        self._note = QLabel()
+        self._note.setWordWrap(True)
+        layout.addWidget(self._note)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        buttons.addButton("Choose Folder...", QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        self._format.currentIndexChanged.connect(lambda _: self._update())
+        self._copy.toggled.connect(lambda _: self._update())
+        self._update()
+
+    def _update(self) -> None:
+        coco = self._format.currentData() == AnnotationFormat.COCO.value
+        self._unfinished.setEnabled(coco)
+        self._unfinished.setText(
+            "Also include to do and draft photos (only if your trainer skips them by status)" if coco
+            else "To do and draft photos are left out: this format can't mark them"
+        )
+        note = ""
+        if self._has_ignore_regions and not self._copy.isChecked():
+            note = (
+                "Ignore regions are written as iscrowd. Some trainers, including Detectron2, then "
+                "treat the area as background. Copy the photos to hide it completely." if coco
+                else "This format can't store ignore regions, so they are left out. "
+                "Copy the photos to hide the areas instead."
+            )
+        self._note.setText(note)
+
+    @property
+    def options(self) -> ExportOptions:
+        return ExportOptions(
+            format=AnnotationFormat(self._format.currentData()),
+            use_groups=self._groups.isChecked(),
+            copy_photos=self._copy.isChecked(),
+            include_unfinished=self._unfinished.isChecked(),
+        )

@@ -3,7 +3,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal, QSize, QMimeData
 from PySide6.QtGui import (
     QAction, QActionGroup, QKeySequence, QIcon, QPixmap, QPainter,
-    QColor, QPen, QPalette, QDragEnterEvent, QDropEvent,
+    QCloseEvent, QColor, QPen, QPalette, QDragEnterEvent, QDropEvent,
 )
 from PySide6.QtWidgets import (
     QMainWindow,
@@ -73,6 +73,41 @@ def _make_icon_polygon() -> QIcon:
     return QIcon(pm)
 
 
+def _make_icon_ignore() -> QIcon:
+    pm = QPixmap(24, 24)
+    pm.fill(QColor("transparent"))
+    p = QPainter(pm)
+    p.setPen(QPen(QColor("#607d8b"), 2))
+    p.drawRect(4, 4, 16, 16)
+    p.drawLine(4, 20, 20, 4)
+    p.end()
+    return QIcon(pm)
+
+
+def _make_icon_approve() -> QIcon:
+    pm = QPixmap(24, 24)
+    pm.fill(QColor("transparent"))
+    p = QPainter(pm)
+    p.setPen(QPen(QColor("#fb8c00"), 2))
+    p.drawRect(3, 3, 18, 18)
+    p.setPen(QPen(QColor("#4caf50"), 3))
+    p.drawLine(7, 12, 11, 16)
+    p.drawLine(11, 16, 17, 8)
+    p.end()
+    return QIcon(pm)
+
+
+def _make_icon_clean() -> QIcon:
+    pm = QPixmap(24, 24)
+    pm.fill(QColor("transparent"))
+    p = QPainter(pm)
+    p.setPen(QPen(QColor("#1e88e5"), 3))
+    p.drawLine(4, 12, 10, 18)
+    p.drawLine(10, 18, 20, 6)
+    p.end()
+    return QIcon(pm)
+
+
 class MainWindow(QMainWindow):
     """Main application window."""
 
@@ -88,6 +123,12 @@ class MainWindow(QMainWindow):
     draw_mode_toggled = Signal(bool)
     polygon_mode_toggled = Signal(bool)
     edit_class_requested = Signal()
+    checked_clean_requested = Signal()
+    approve_requested = Signal()
+    ignore_mode_toggled = Signal(bool)
+    import_coco_requested = Signal()
+    import_yolo_requested = Signal()
+    training_export_requested = Signal()
     undo_requested = Signal()
     redo_requested = Signal()
     copy_requested = Signal()
@@ -100,6 +141,9 @@ class MainWindow(QMainWindow):
         super().__init__(parent)
         self.setWindowTitle("AlchemyAnnotate")
         self.setMinimumSize(1000, 700)
+
+        # Called before closing; returning False keeps the window open
+        self.close_guard = None
 
         # Accept drag-and-drop
         self.setAcceptDrops(True)
@@ -182,6 +226,21 @@ class MainWindow(QMainWindow):
         export_action = QAction("&Export All...", self)
         export_action.triggered.connect(self.export_all_requested.emit)
         file_menu.addAction(export_action)
+
+        training_action = QAction("Export &Training Data...", self)
+        training_action.triggered.connect(self.training_export_requested.emit)
+        file_menu.addAction(training_action)
+
+        file_menu.addSeparator()
+
+        import_coco_action = QAction("&Import COCO File...", self)
+        import_coco_action.setShortcut(QKeySequence("Ctrl+I"))
+        import_coco_action.triggered.connect(self.import_coco_requested.emit)
+        file_menu.addAction(import_coco_action)
+
+        import_yolo_action = QAction("Import &YOLO Labels Folder...", self)
+        import_yolo_action.triggered.connect(self.import_yolo_requested.emit)
+        file_menu.addAction(import_yolo_action)
 
         file_menu.addSeparator()
 
@@ -299,6 +358,14 @@ class MainWindow(QMainWindow):
         self._draw_group.addAction(self._polygon_action)
         toolbar.addAction(self._polygon_action)
 
+        # Ignore regions: works with both drawing modes
+        self._ignore_action = QAction(_make_icon_ignore(), "Ignore Region", self)
+        self._ignore_action.setCheckable(True)
+        self._ignore_action.setToolTip("Draw areas to leave out of training [I]")
+        self._ignore_action.setShortcut(QKeySequence("I"))
+        self._ignore_action.toggled.connect(self.ignore_mode_toggled.emit)
+        toolbar.addAction(self._ignore_action)
+
         toolbar.addSeparator()
 
         # Delete Box
@@ -315,6 +382,23 @@ class MainWindow(QMainWindow):
         self._edit_class_action.setShortcut(QKeySequence("E"))
         self._edit_class_action.triggered.connect(self.edit_class_requested.emit)
         toolbar.addAction(self._edit_class_action)
+
+        toolbar.addSeparator()
+
+        # Checked and clean. The controller sets the checked state, since a photo
+        # with annotations can't be marked.
+        self._clean_action = QAction(_make_icon_clean(), "Checked Clean", self)
+        self._clean_action.setCheckable(True)
+        self._clean_action.setToolTip("Mark photo as checked, with nothing to annotate [C]")
+        self._clean_action.setShortcut(QKeySequence("C"))
+        self._clean_action.triggered.connect(lambda _checked: self.checked_clean_requested.emit())
+        toolbar.addAction(self._clean_action)
+
+        self._approve_action = QAction(_make_icon_approve(), "Approve Draft", self)
+        self._approve_action.setToolTip("Approve everything left on a draft photo [V]")
+        self._approve_action.setShortcut(QKeySequence("V"))
+        self._approve_action.triggered.connect(self.approve_requested.emit)
+        toolbar.addAction(self._approve_action)
 
     def _on_draw_toggled(self, checked: bool) -> None:
         if checked:
@@ -392,6 +476,12 @@ class MainWindow(QMainWindow):
                 # If file dropped, use its parent folder
                 self.folder_dropped.emit(str(path.parent))
 
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if self.close_guard and not self.close_guard():
+            event.ignore()
+        else:
+            event.accept()
+
     # -- Shortcuts help dialog --
 
     def _show_shortcuts_dialog(self) -> None:
@@ -409,6 +499,7 @@ class MainWindow(QMainWindow):
         <table>
         <tr><td><b>B</b></td><td>Toggle Draw Box mode</td></tr>
         <tr><td><b>P</b></td><td>Toggle Draw Polygon mode</td></tr>
+        <tr><td><b>I</b></td><td>Toggle ignore regions (new shapes are left out of training)</td></tr>
         <tr><td><b>Double-click</b></td><td>Close polygon</td></tr>
         <tr><td><b>Right-click / Esc</b></td><td>Cancel polygon drawing</td></tr>
         </table>
@@ -416,6 +507,8 @@ class MainWindow(QMainWindow):
         <table>
         <tr><td><b>Delete</b></td><td>Delete selected annotation</td></tr>
         <tr><td><b>E</b></td><td>Edit class of selected annotation</td></tr>
+        <tr><td><b>C</b></td><td>Mark photo as checked and clean (toggle)</td></tr>
+        <tr><td><b>V</b></td><td>Approve a draft photo</td></tr>
         <tr><td><b>Ctrl+Z</b></td><td>Undo</td></tr>
         <tr><td><b>Ctrl+Shift+Z</b></td><td>Redo</td></tr>
         <tr><td><b>Ctrl+C</b></td><td>Copy annotation</td></tr>
@@ -437,6 +530,7 @@ class MainWindow(QMainWindow):
         <table>
         <tr><td><b>Ctrl+O</b></td><td>Open folder</td></tr>
         <tr><td><b>Ctrl+S</b></td><td>Save</td></tr>
+        <tr><td><b>Ctrl+I</b></td><td>Import a COCO file or predictions</td></tr>
         <tr><td><b>Ctrl+Q</b></td><td>Quit</td></tr>
         <tr><td><b>F1</b></td><td>Show this help</td></tr>
         </table>
@@ -463,6 +557,10 @@ class MainWindow(QMainWindow):
             self._index_label.setText("No images loaded")
         else:
             self._index_label.setText(f"{current + 1} / {total}")
+
+    def set_review_state(self, clean: bool, draft: bool) -> None:
+        self._clean_action.setChecked(clean)
+        self._approve_action.setEnabled(draft)
 
     def set_format(self, fmt: str) -> None:
         self._format_combo.blockSignals(True)

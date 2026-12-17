@@ -5,6 +5,7 @@ from enum import Enum, auto
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QObject, QPointF, QRectF, Signal
+from PySide6.QtGui import QColor
 
 from alchemyannotate.models.annotation import BoundingBox
 from alchemyannotate.utils.geometry import (
@@ -18,6 +19,9 @@ if TYPE_CHECKING:
     from alchemyannotate.models.class_registry import ClassRegistry
     from alchemyannotate.services.annotation_store import AnnotationStore
     from alchemyannotate.views.canvas import AnnotationCanvas
+
+
+IGNORE_COLOR = QColor("#607d8b")
 
 
 class InteractionState(Enum):
@@ -44,6 +48,7 @@ class CanvasController(QObject):
     box_deleted = Signal(str)   # box_id
     box_modified = Signal(str)  # box_id — geometry or class changed
     selection_changed = Signal(str)  # box_id or ""
+    hidden_photo_changed = Signal(str)  # filename, undo or redo on a photo that is not shown
     class_prompt_needed = Signal(QRectF)
     polygon_class_prompt_needed = Signal(list)
 
@@ -62,6 +67,7 @@ class CanvasController(QObject):
         self._selected_box_id: str | None = None
         self._current_filename: str | None = None
         self._active_class: str = ""
+        self._ignore_mode = False
 
         # Undo/redo stacks
         self._undo_stack: list[_UndoCommand] = []
@@ -103,10 +109,22 @@ class CanvasController(QObject):
         self._selected_box_id = None
         self._state = InteractionState.IDLE
 
+    def _color(self, box: BoundingBox) -> QColor:
+        return IGNORE_COLOR if box.ignore else self._registry.get_color(box.class_name)
+
     def set_active_class(self, class_name: str) -> None:
         self._active_class = class_name
-        color = self._registry.get_color(class_name)
-        self._canvas.set_draw_color(color)
+        self._update_draw_color()
+
+    def set_ignore_mode(self, enabled: bool) -> None:
+        """While on, new shapes become ignore regions and need no class."""
+        self._ignore_mode = enabled
+        self._update_draw_color()
+
+    def _update_draw_color(self) -> None:
+        self._canvas.set_draw_color(
+            IGNORE_COLOR if self._ignore_mode else self._registry.get_color(self._active_class)
+        )
 
     def set_annotation_mode(self, mode: str) -> None:
         self._canvas.set_polygon_mode(mode == "polygon")
@@ -116,7 +134,7 @@ class CanvasController(QObject):
         if not ann:
             return
         for box in ann.boxes:
-            color = self._registry.get_color(box.class_name)
+            color = self._color(box)
             if box.annotation_type == "polygon" and box.points:
                 points = [QPointF(p[0], p[1]) for p in box.points]
                 self._canvas.add_polygon(box.id, points, color)
@@ -141,6 +159,14 @@ class CanvasController(QObject):
                 return box
         return None
 
+    def clear_history(self) -> None:
+        """Forget all steps; they belong to the folder that was open before."""
+        self._undo_stack.clear()
+        self._redo_stack.clear()
+
+    def _is_shown(self, filename: str) -> bool:
+        return filename == self._current_filename
+
     def undo(self) -> None:
         if not self._undo_stack:
             return
@@ -155,7 +181,8 @@ class CanvasController(QObject):
             # Undo create → remove the box
             box_id = cmd.box_after["id"]
             ann.boxes = [b for b in ann.boxes if b.id != box_id]
-            self._canvas.remove_box(box_id)
+            if self._is_shown(cmd.filename):
+                self._canvas.remove_box(box_id)
             if self._selected_box_id == box_id:
                 self._selected_box_id = None
                 self._state = InteractionState.IDLE
@@ -165,7 +192,8 @@ class CanvasController(QObject):
             # Undo delete → restore the box
             box = BoundingBox.from_dict(cmd.box_before)
             ann.boxes.append(box)
-            self._render_single_box(box)
+            if self._is_shown(cmd.filename):
+                self._render_single_box(box)
 
         elif cmd.action == "modify":
             # Undo modify → restore previous state
@@ -173,14 +201,18 @@ class CanvasController(QObject):
             for i, b in enumerate(ann.boxes):
                 if b.id == box_id:
                     ann.boxes[i] = BoundingBox.from_dict(cmd.box_before)
-                    self._canvas.remove_box(box_id)
-                    self._render_single_box(ann.boxes[i])
-                    if self._selected_box_id == box_id:
-                        self._canvas.highlight_box(box_id)
+                    if self._is_shown(cmd.filename):
+                        self._canvas.remove_box(box_id)
+                        self._render_single_box(ann.boxes[i])
+                        if self._selected_box_id == box_id:
+                            self._canvas.highlight_box(box_id)
                     break
 
         self._store.mark_dirty(cmd.filename)
-        self.box_modified.emit("")
+        if self._is_shown(cmd.filename):
+            self.box_modified.emit("")
+        else:
+            self.hidden_photo_changed.emit(cmd.filename)
 
     def redo(self) -> None:
         if not self._redo_stack:
@@ -195,12 +227,14 @@ class CanvasController(QObject):
         if cmd.action == "create":
             box = BoundingBox.from_dict(cmd.box_after)
             ann.boxes.append(box)
-            self._render_single_box(box)
+            if self._is_shown(cmd.filename):
+                self._render_single_box(box)
 
         elif cmd.action == "delete":
             box_id = cmd.box_before["id"]
             ann.boxes = [b for b in ann.boxes if b.id != box_id]
-            self._canvas.remove_box(box_id)
+            if self._is_shown(cmd.filename):
+                self._canvas.remove_box(box_id)
             if self._selected_box_id == box_id:
                 self._selected_box_id = None
                 self._state = InteractionState.IDLE
@@ -211,17 +245,21 @@ class CanvasController(QObject):
             for i, b in enumerate(ann.boxes):
                 if b.id == box_id:
                     ann.boxes[i] = BoundingBox.from_dict(cmd.box_after)
-                    self._canvas.remove_box(box_id)
-                    self._render_single_box(ann.boxes[i])
-                    if self._selected_box_id == box_id:
-                        self._canvas.highlight_box(box_id)
+                    if self._is_shown(cmd.filename):
+                        self._canvas.remove_box(box_id)
+                        self._render_single_box(ann.boxes[i])
+                        if self._selected_box_id == box_id:
+                            self._canvas.highlight_box(box_id)
                     break
 
         self._store.mark_dirty(cmd.filename)
-        self.box_modified.emit("")
+        if self._is_shown(cmd.filename):
+            self.box_modified.emit("")
+        else:
+            self.hidden_photo_changed.emit(cmd.filename)
 
     def _render_single_box(self, box: BoundingBox) -> None:
-        color = self._registry.get_color(box.class_name)
+        color = self._color(box)
         if box.annotation_type == "polygon" and box.points:
             points = [QPointF(p[0], p[1]) for p in box.points]
             self._canvas.add_polygon(box.id, points, color)
@@ -256,6 +294,7 @@ class CanvasController(QObject):
         # Generate new id and offset position
         import uuid
         box.id = uuid.uuid4().hex[:8]
+        box.drop_source_mask()
         offset = 15.0
         box.xmin += offset
         box.ymin += offset
@@ -320,13 +359,14 @@ class CanvasController(QObject):
             if box.id == box_id:
                 old_dict = box.to_dict()
                 box.class_name = new_class
+                box.ignore = False
                 self._store.mark_dirty(self._current_filename)
                 color = self._registry.get_color(new_class)
                 self._canvas.update_box_color(box_id, color)
                 self._push_undo(_UndoCommand("modify", self._current_filename, old_dict, box.to_dict()))
                 break
 
-    def create_box(self, rect: QRectF, class_name: str) -> None:
+    def create_box(self, rect: QRectF, class_name: str, ignore: bool = False) -> None:
         if not self._current_filename:
             return
 
@@ -339,13 +379,14 @@ class CanvasController(QObject):
             class_name=class_name,
             xmin=xmin, ymin=ymin, xmax=xmax, ymax=ymax,
             annotation_type="bbox",
+            ignore=ignore,
         )
         clamp_box_to_image(box, ann.image_width, ann.image_height)
 
         ann.boxes.append(box)
         self._store.mark_dirty(self._current_filename)
 
-        color = self._registry.get_color(box.class_name)
+        color = self._color(box)
         self._canvas.add_box(box.id, QRectF(box.xmin, box.ymin, box.width, box.height), color)
 
         self._push_undo(_UndoCommand("create", self._current_filename, None, box.to_dict()))
@@ -356,7 +397,9 @@ class CanvasController(QObject):
         self.box_created.emit(box.id)
         self.selection_changed.emit(box.id)
 
-    def create_polygon(self, points_qpf: list[QPointF], class_name: str) -> None:
+    def create_polygon(
+        self, points_qpf: list[QPointF], class_name: str, ignore: bool = False
+    ) -> None:
         if not self._current_filename:
             return
 
@@ -373,12 +416,13 @@ class CanvasController(QObject):
             xmin=xmin, ymin=ymin, xmax=xmax, ymax=ymax,
             annotation_type="polygon",
             points=clamped,
+            ignore=ignore,
         )
 
         ann.boxes.append(box)
         self._store.mark_dirty(self._current_filename)
 
-        color = self._registry.get_color(box.class_name)
+        color = self._color(box)
         canvas_points = [QPointF(p[0], p[1]) for p in clamped]
         self._canvas.add_polygon(box.id, canvas_points, color)
 
@@ -395,12 +439,18 @@ class CanvasController(QObject):
     def _on_box_drawn(self, rect: QRectF) -> None:
         if not self._current_filename:
             return
-        self.class_prompt_needed.emit(rect)
+        if self._ignore_mode:
+            self.create_box(rect, "", ignore=True)
+        else:
+            self.class_prompt_needed.emit(rect)
 
     def _on_polygon_drawn(self, points: list) -> None:
         if not self._current_filename:
             return
-        self.polygon_class_prompt_needed.emit(points)
+        if self._ignore_mode:
+            self.create_polygon(points, "", ignore=True)
+        else:
+            self.polygon_class_prompt_needed.emit(points)
 
     def _on_box_selected(self, box_id: str) -> None:
         self._selected_box_id = box_id
@@ -426,6 +476,7 @@ class CanvasController(QObject):
                 xmin, ymin, xmax, ymax = qrectf_to_coords(new_rect)
                 box.xmin, box.ymin, box.xmax, box.ymax = xmin, ymin, xmax, ymax
                 clamp_box_to_image(box, ann.image_width, ann.image_height)
+                box.drop_source_mask()
                 self._store.mark_dirty(self._current_filename)
                 self._push_undo(_UndoCommand("modify", self._current_filename, old_dict, box.to_dict()))
                 self.box_modified.emit(box_id)

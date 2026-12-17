@@ -34,6 +34,11 @@ class YoloIO:
             class_idx = int(parts[0])
             class_name = class_list[class_idx] if class_idx < len(class_list) else f"class_{class_idx}"
 
+            # Prediction files end each line with a confidence, which makes the count even
+            extra = {}
+            if len(parts) % 2 == 0:
+                extra["score"] = float(parts.pop())
+
             if len(parts) == 5:
                 # Standard YOLO detection: class_idx cx cy w h
                 cx, cy, w, h = float(parts[1]), float(parts[2]), float(parts[3]), float(parts[4])
@@ -42,6 +47,7 @@ class YoloIO:
                     class_name=class_name,
                     xmin=xmin, ymin=ymin, xmax=xmax, ymax=ymax,
                     annotation_type="bbox",
+                    extra=extra,
                 ))
             else:
                 # YOLOv8-seg: class_idx x1 y1 x2 y2 x3 y3 ...
@@ -56,6 +62,7 @@ class YoloIO:
                         xmin=xmin, ymin=ymin, xmax=xmax, ymax=ymax,
                         annotation_type="polygon",
                         points=abs_points,
+                        extra=extra,
                     ))
 
         return annotation
@@ -63,7 +70,7 @@ class YoloIO:
     @staticmethod
     def write(annotation: ImageAnnotation, txt_path: Path, class_list: list[str]) -> None:
         lines = []
-        for box in annotation.boxes:
+        for box in annotation.objects:
             if box.class_name in class_list:
                 class_idx = class_list.index(box.class_name)
             else:

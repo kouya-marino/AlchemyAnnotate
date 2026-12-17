@@ -59,7 +59,7 @@ class VocIO:
 
         ET.SubElement(root, "segmented").text = "0"
 
-        for box in annotation.boxes:
+        for box in annotation.objects:
             obj = ET.SubElement(root, "object")
             ET.SubElement(obj, "name").text = box.class_name
             ET.SubElement(obj, "pose").text = "Unspecified"

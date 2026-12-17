@@ -24,6 +24,11 @@ class NavigationController(QObject):
         self._loader = image_loader
         self._window = main_window
         self._current_index: int = -1
+        self._visible: set[str] | None = None  # None: no filter
+
+    def set_visible(self, filenames: set[str] | None) -> None:
+        """Limit previous/next to these images."""
+        self._visible = filenames
 
     @property
     def current_index(self) -> int:
@@ -39,6 +44,10 @@ class NavigationController(QObject):
     @property
     def total_images(self) -> int:
         return len(self._loader.image_list)
+
+    def reset(self) -> None:
+        """Forget the current image, so the next one opens even at the same index."""
+        self._current_index = -1
 
     def go_to_image(self, filename_or_index) -> None:
         """Navigate to an image by filename or index."""
@@ -64,12 +73,21 @@ class NavigationController(QObject):
         self.image_changed.emit(filename)
 
     def go_prev(self) -> None:
-        if self._current_index > 0:
-            self.go_to_image(self._current_index - 1)
+        self._step(-1)
 
     def go_next(self) -> None:
-        if self._current_index < len(self._loader.image_list) - 1:
-            self.go_to_image(self._current_index + 1)
+        self._step(1)
+
+    def _step(self, direction: int) -> None:
+        images = self._loader.image_list
+        index = self._current_index + direction
+        while 0 <= index < len(images):
+            if self._visible is None or images[index] in self._visible:
+                self.go_to_image(index)
+                return
+            index += direction
+        if self._visible is not None:
+            self._window.show_status_message("No more photos match the filter in this direction")
 
     def go_first(self) -> None:
         if self._loader.image_list:
