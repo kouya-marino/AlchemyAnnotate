@@ -4,6 +4,8 @@ All notable changes to AlchemyAnnotate will be documented in this file.
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-17
+
 ### Added
 - **Rename a class** with Rename Class, or by double-clicking it. The annotations on every photo follow. If the name is taken, you can merge the two classes
 - Type a new class when changing the class of an annotation, with E, the right-click menu or the Class box
